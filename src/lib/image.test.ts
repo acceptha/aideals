@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildBlurUrl, buildImageUrl, cloudinaryLoader } from "./image";
+import { buildBlurUrl, cloudinaryLoader } from "./image";
 
 const CLOUDINARY_URL =
   "https://res.cloudinary.com/demo/image/upload/v1/aideals/styles/a.jpg";
@@ -31,14 +31,7 @@ describe("image", () => {
     ).toBe("https://images.unsplash.com/photo-1?ixid=abc&w=640");
   });
 
-  // ── buildImageUrl / buildBlurUrl ──
-
-  it("preset 변환을 삽입하고 외부 URL은 그대로 둔다", () => {
-    expect(buildImageUrl(CLOUDINARY_URL, "card")).toContain(
-      "/upload/w_400,h_500,c_fill,f_auto,q_auto/",
-    );
-    expect(buildImageUrl("https://placehold.co/1", "card")).toBe("https://placehold.co/1");
-  });
+  // ── buildBlurUrl ──
 
   it("blur URL은 Cloudinary URL에만 생성한다", () => {
     expect(buildBlurUrl(CLOUDINARY_URL)).toContain("e_blur:1000");

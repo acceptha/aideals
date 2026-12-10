@@ -34,9 +34,6 @@ interface UnsplashSearchResponse {
   results: UnsplashPhoto[];
 }
 
-export const isUnsplashConfigured = (): boolean =>
-  Boolean(env.UNSPLASH_ACCESS_KEY);
-
 export interface UnsplashSearchInput {
   query: string;
   page: number;

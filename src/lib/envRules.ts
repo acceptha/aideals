@@ -29,7 +29,13 @@ export interface EnvVarRule {
 // 환경 변수 규칙 정의
 // ══════════════════════════════════════════════
 
-export const ENV_RULES: EnvVarRule[] = [
+// key를 리터럴 유니온으로 추론시키기 위한 헬퍼.
+// 반환 타입이 EnvVarRule 배열이므로 소비 측(env.ts, validate-env.ts)은 기존처럼 순회하면 된다.
+const defineEnvRules = <const K extends string>(
+  rules: readonly (EnvVarRule & { key: K })[],
+): readonly (EnvVarRule & { key: K })[] => rules;
+
+export const ENV_RULES = defineEnvRules([
   // ── Phase 1 ──
   {
     key: "DATABASE_URL",
@@ -214,4 +220,7 @@ export const ENV_RULES: EnvVarRule[] = [
       return null;
     },
   },
-];
+]);
+
+/** ENV_RULES에 정의된 환경 변수 이름의 유니온. env.ts가 오타를 컴파일 시점에 잡는 데 쓴다. */
+export type EnvKey = (typeof ENV_RULES)[number]["key"];

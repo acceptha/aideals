@@ -6,6 +6,7 @@
 // 상세 규칙: PROJECT_RULES.md > 2. 환경 변수 관리
 
 import { ENV_RULES } from "./envRules";
+import type { EnvKey } from "./envRules";
 
 // ──────────────────────────────────────────────
 // NODE_ENV — Node.js 런타임 빌트인 (즉시 평가, envRules 검증 대상 아님)
@@ -33,18 +34,22 @@ function getOptionalEnv(key: string): string | undefined {
 // ENV_RULES에서 자동으로 env 객체를 생성한다.
 // required: true → getRequiredEnv (없으면 즉시 에러)
 // required: false → getOptionalEnv (없으면 undefined)
-function buildEnv(): Record<string, string | undefined> {
-  const result: Record<string, string | undefined> = {};
+// 키를 EnvKey 유니온으로 제한하므로, 아래 getter에서 키를 잘못 쓰면 typecheck가 실패한다.
+type EnvValues = Record<EnvKey, string | undefined>;
+
+function buildEnv(): EnvValues {
+  const result: Partial<EnvValues> = {};
   for (const rule of ENV_RULES) {
     result[rule.key] = rule.required
       ? getRequiredEnv(rule.key)
       : getOptionalEnv(rule.key);
   }
-  return result;
+  // ENV_RULES 전체를 순회했으므로 모든 EnvKey가 채워져 있다
+  return result as EnvValues;
 }
 
-let _env: Record<string, string | undefined> | null = null;
-function getEnv(): Record<string, string | undefined> {
+let _env: EnvValues | null = null;
+function getEnv(): EnvValues {
   if (!_env) _env = buildEnv();
   return _env;
 }
