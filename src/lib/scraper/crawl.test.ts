@@ -39,18 +39,10 @@ vi.mock("@/lib/logger", () => ({
 // siteA는 표기가 두 가지("가게a", "shop-a")이고 siteB는 별도 사이트다.
 const fakeScraper = (platform: string) => ({
   platform,
-  displayName: platform,
   parseProductDetail: (html: string) => {
     const match = /^(\d+)\|(in|out)$/.exec(html.trim());
     if (!match) return null;
-    return {
-      productName: "테스트 상품",
-      brandName: "테스트 브랜드",
-      price: Number(match[1]),
-      imageUrl: "",
-      productUrl: "",
-      inStock: match[2] === "in",
-    };
+    return { price: Number(match[1]), inStock: match[2] === "in" };
   },
 });
 const scrapers: Record<string, ReturnType<typeof fakeScraper>> = {
@@ -300,7 +292,7 @@ describe("crawlAll", () => {
     });
   });
 
-  it("가격 변경 시 대표가격을 갱신하고 해당 상품·스타일 캐시만 무효화한다", async () => {
+  it("가격 변경 시 대표가격을 갱신하고 해당 상품·스타일 상품 목록·검색 캐시를 무효화한다", async () => {
     mockFindMany.mockResolvedValue([
       makeLink({ id: "link-1", productId: "prod-1", price: 50000 }),
     ]);
@@ -310,7 +302,23 @@ describe("crawlAll", () => {
     expect(mockProductUpdate).toHaveBeenCalledTimes(1);
     expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
     expect(mockInvalidateCache).toHaveBeenCalledWith("style:style-1:products*");
-    expect(mockInvalidateCache).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("search:*");
+    expect(mockInvalidateCache).toHaveBeenCalledTimes(3);
+  });
+
+  it("여러 상품이 바뀌어도 스타일 상품 목록은 스타일당 한 번, 검색은 실행당 한 번만 무효화한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", productUrl: "https://shop-a.test/products/1" }),
+      makeLink({ id: "link-2", productId: "prod-2", productUrl: "https://shop-a.test/products/2" }),
+      makeLink({ id: "link-3", productId: "prod-3", productUrl: "https://shop-a.test/products/3" }),
+    ]);
+
+    await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    const patterns = mockInvalidateCache.mock.calls.map(([pattern]) => pattern);
+    expect(patterns.filter((p) => p === "search:*")).toHaveLength(1);
+    expect(patterns.filter((p) => p === "style:style-1:products*")).toHaveLength(1);
+    expect(patterns).toHaveLength(5);
   });
 
   it("품절로만 바뀌어도 대표가격을 다시 계산한다", async () => {
@@ -450,6 +458,7 @@ describe("crawlAll", () => {
     const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
 
     expect(summary.success).toBe(2);
+    expect(mockInvalidateCache).not.toHaveBeenCalledWith("product:prod-1*");
     expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-2*");
   });
 });

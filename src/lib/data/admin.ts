@@ -3,7 +3,12 @@
 
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { invalidateCache } from "@/lib/cache";
+import {
+  invalidateCategory,
+  invalidateProduct,
+  invalidateStyle,
+  refreshProductPricing,
+} from "@/lib/data/cacheInvalidation";
 import { syncRepresentativePrice } from "@/lib/data/products";
 
 /** 관리자 목록 한 페이지 크기 */
@@ -46,7 +51,7 @@ export const getAdminCategories = () =>
 
 export const createCategory = async (data: Prisma.CategoryUncheckedCreateInput) => {
   const result = await prisma.category.create({ data });
-  await invalidateCache("categories:*");
+  await invalidateCategory(result.id);
   return result;
 };
 
@@ -55,15 +60,13 @@ export const updateCategory = async (
   data: Prisma.CategoryUncheckedUpdateInput,
 ) => {
   const result = await prisma.category.update({ where: { id }, data });
-  await invalidateCache("categories:*");
-  await invalidateCache(`category:${id}`);
+  await invalidateCategory(id);
   return result;
 };
 
 export const deleteCategory = async (id: string) => {
   await prisma.category.delete({ where: { id } });
-  await invalidateCache("categories:*");
-  await invalidateCache(`category:${id}`);
+  await invalidateCategory(id);
 };
 
 // ── Styles ──
@@ -92,7 +95,7 @@ export const getStyleOptions = () =>
 
 export const createStyle = async (data: Prisma.CelebStyleUncheckedCreateInput) => {
   const result = await prisma.celebStyle.create({ data });
-  await invalidateCache("styles:*");
+  await invalidateStyle(result.id);
   return result;
 };
 
@@ -101,15 +104,19 @@ export const updateStyle = async (
   data: Prisma.CelebStyleUncheckedUpdateInput,
 ) => {
   const result = await prisma.celebStyle.update({ where: { id }, data });
-  await invalidateCache("styles:*");
-  await invalidateCache(`style:${id}*`);
+  // 상품 상세 캐시가 스타일의 celebName·imageUrl을 담고 있어 속한 상품도 함께 무효화한다
+  const products = await prisma.similarProduct.findMany({
+    where: { styleId: id },
+    select: { id: true },
+  });
+  await invalidateStyle(id, products.map((product) => product.id));
   return result;
 };
 
 export const deleteStyle = async (id: string) => {
+  // 상품이 남아 있는 스타일은 FK 제약으로 삭제되지 않으므로 상품 캐시는 대상이 아니다
   await prisma.celebStyle.delete({ where: { id } });
-  await invalidateCache("styles:*");
-  await invalidateCache(`style:${id}*`);
+  await invalidateStyle(id);
 };
 
 // ── Products ──
@@ -138,8 +145,7 @@ export const getProductOptions = () =>
 
 export const createProduct = async (data: Prisma.SimilarProductUncheckedCreateInput) => {
   const result = await prisma.similarProduct.create({ data });
-  await invalidateCache(`style:${data.styleId}:products*`);
-  await invalidateCache("styles:*");
+  await invalidateProduct(result.id, result.styleId);
   return result;
 };
 
@@ -147,12 +153,19 @@ export const updateProduct = async (
   id: string,
   data: Prisma.SimilarProductUncheckedUpdateInput,
 ) => {
+  const previous = await prisma.similarProduct.findUnique({
+    where: { id },
+    select: { styleId: true },
+  });
   const result = await prisma.similarProduct.update({ where: { id }, data });
   // 구매처가 있는 상품의 대표가격은 구매처 최저가가 기준이다 (폼에 입력한 값으로 덮어쓰지 않는다)
   const linkCount = await prisma.purchaseLink.count({ where: { productId: id } });
   if (linkCount > 0) await syncRepresentativePrice(id);
-  await invalidateCache(`product:${id}*`);
-  await invalidateCache(`style:${result.styleId}:products*`);
+  await invalidateProduct(id, result.styleId);
+  // 다른 스타일로 옮겼다면 이전 스타일의 상품 목록에서도 빠져야 한다
+  if (previous && previous.styleId !== result.styleId) {
+    await invalidateProduct(id, previous.styleId);
+  }
   return result;
 };
 
@@ -162,8 +175,7 @@ export const deleteProduct = async (id: string) => {
     select: { styleId: true },
   });
   await prisma.similarProduct.delete({ where: { id } });
-  await invalidateCache(`product:${id}*`);
-  if (product) await invalidateCache(`style:${product.styleId}:products*`);
+  if (product) await invalidateProduct(id, product.styleId);
   return product;
 };
 
@@ -181,13 +193,6 @@ export const getAdminLinks = async (page = 1) => {
     prisma.purchaseLink.count(),
   ]);
   return { rows, total };
-};
-
-/** 구매처가 바뀐 상품의 대표가격을 다시 계산하고 관련 캐시를 무효화한다 */
-const refreshProductPricing = async (productId: string): Promise<void> => {
-  const styleId = await syncRepresentativePrice(productId);
-  await invalidateCache(`product:${productId}*`);
-  await invalidateCache(`style:${styleId}:products*`);
 };
 
 export const createLink = async (data: Prisma.PurchaseLinkUncheckedCreateInput) => {
