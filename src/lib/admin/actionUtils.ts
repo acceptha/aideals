@@ -141,3 +141,26 @@ export const oneOf = <T extends string>(
   }
   return value as T;
 };
+
+/**
+ * 같은 name으로 여러 번 제출되는 필드(체크박스 그룹)를 허용값 목록으로 검증해 배열로 반환한다.
+ * 각 값은 trim하고 빈 값·중복은 버린다. 하나도 선택하지 않으면 빈 배열이다 (선택 필드).
+ */
+export const listOf = <T extends string>(
+  formData: FormData,
+  key: string,
+  label: string,
+  allowed: readonly T[],
+): T[] => {
+  const values = formData
+    .getAll(key)
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .filter(Boolean);
+
+  for (const value of values) {
+    if (!(allowed as readonly string[]).includes(value)) {
+      throw new FormError(`${label} 값이 올바르지 않습니다`);
+    }
+  }
+  return [...new Set(values)] as T[];
+};

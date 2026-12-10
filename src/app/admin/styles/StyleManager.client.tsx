@@ -1,14 +1,15 @@
 "use client";
 
 import Image from "next/image";
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { ImageSearchModal } from "@/components/admin/ImageSearchModal.client";
+import { useAdminCrud } from "@/components/admin/useAdminCrud";
 import {
   createStyleAction,
   updateStyleAction,
   deleteStyleAction,
 } from "../actions";
-import { GENDERS, GENDER_LABEL, SEASONS, SEASON_LABEL } from "@/lib/domain";
+import { COLORS, GENDERS, GENDER_LABEL, SEASONS, SEASON_LABEL } from "@/lib/domain";
 import type { ImageImportResult } from "@/types/api";
 
 interface StyleRow {
@@ -66,11 +67,6 @@ const fromRow = (s: StyleRow): ImageState => ({
 });
 
 export const StyleManager = ({ initialData, categories }: Props) => {
-  const [editId, setEditId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-
   // 새 스타일 폼의 이미지 상태 (검색 결과 또는 직접 URL 입력)
   const [createImage, setCreateImage] = useState<ImageState>(emptyImage);
   // 수정 폼의 이미지 상태 (편집 진입 시 기존 값으로 초기화)
@@ -79,38 +75,24 @@ export const StyleManager = ({ initialData, categories }: Props) => {
   // 이미지 검색 모달 — "create" | "edit" | null
   const [searchTarget, setSearchTarget] = useState<"create" | "edit" | null>(null);
 
-  const handleCreate = (formData: FormData) => {
-    startTransition(async () => {
-      const result = await createStyleAction(formData);
-      if (!result.success) setError(result.error ?? "생성 실패");
-      else {
-        setShowForm(false);
-        setCreateImage(emptyImage);
-        setError(null);
-      }
-    });
-  };
-
-  const handleUpdate = (id: string, formData: FormData) => {
-    startTransition(async () => {
-      const result = await updateStyleAction(id, formData);
-      if (!result.success) setError(result.error ?? "수정 실패");
-      else {
-        setEditId(null);
-        setEditImage(emptyImage);
-        setError(null);
-      }
-    });
-  };
-
-  const handleDelete = (id: string, name: string) => {
-    if (!confirm(`"${name}" 스타일을 삭제하시겠습니까?`)) return;
-    startTransition(async () => {
-      const result = await deleteStyleAction(id);
-      if (!result.success) setError(result.error ?? "삭제 실패");
-      else setError(null);
-    });
-  };
+  const {
+    editId,
+    setEditId,
+    showForm,
+    setShowForm,
+    error,
+    isPending,
+    handleCreate,
+    handleUpdate,
+    handleDelete,
+  } = useAdminCrud({
+    create: createStyleAction,
+    update: updateStyleAction,
+    remove: deleteStyleAction,
+    confirmDeleteMessage: (name) => `"${name}" 스타일을 삭제하시겠습니까?`,
+    onCreated: () => setCreateImage(emptyImage),
+    onUpdated: () => setEditImage(emptyImage),
+  });
 
   const handleImported = (r: ImageImportResult) => {
     if (searchTarget === "create") setCreateImage(fromImport(r));
@@ -169,8 +151,9 @@ export const StyleManager = ({ initialData, categories }: Props) => {
               <option value="">시즌</option>
               {SEASONS.map((s) => <option key={s} value={s}>{SEASON_LABEL[s]}</option>)}
             </select>
-            <input name="colors" placeholder="색상 (쉼표 구분)" className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
           </div>
+
+          <ColorCheckboxes selected={[]} />
 
           <button type="submit" disabled={isPending} className="mt-3 rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
             {isPending ? "저장 중..." : "저장"}
@@ -214,7 +197,7 @@ export const StyleManager = ({ initialData, categories }: Props) => {
                         <select name="season" defaultValue={style.season} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm">
                           {SEASONS.map((s) => <option key={s} value={s}>{SEASON_LABEL[s]}</option>)}
                         </select>
-                        <input name="colors" defaultValue={style.colors.join(", ")} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
+                        <ColorCheckboxes selected={style.colors} />
                         <button type="submit" disabled={isPending} className="rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">저장</button>
                         <button type="button" onClick={() => setEditId(null)} className="text-sm text-gray-500">취소</button>
                       </div>
@@ -252,6 +235,30 @@ export const StyleManager = ({ initialData, categories }: Props) => {
     </div>
   );
 };
+
+interface ColorCheckboxesProps {
+  /** 미리 체크할 색상. COLORS에 없는 레거시 값은 체크되지 않고, 저장하면 제거된다 */
+  selected: string[];
+}
+
+// 같은 name의 체크박스 여러 개 → 서버에서 listOf(formData.getAll)로 읽는다
+const ColorCheckboxes = ({ selected }: ColorCheckboxesProps) => (
+  <fieldset className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+    <legend className="mb-1 text-xs font-semibold text-gray-500">색상</legend>
+    {COLORS.map((color) => (
+      <label key={color} className="flex items-center gap-1 text-sm text-gray-700">
+        <input
+          type="checkbox"
+          name="colors"
+          value={color}
+          defaultChecked={selected.includes(color)}
+          className="rounded border-gray-300"
+        />
+        {color}
+      </label>
+    ))}
+  </fieldset>
+);
 
 interface ImagePickerProps {
   image: ImageState;

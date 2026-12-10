@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useAdminCrud } from "@/components/admin/useAdminCrud";
 import {
   createCategoryAction,
   updateCategoryAction,
@@ -20,43 +20,22 @@ interface Props {
 }
 
 export const CategoryManager = ({ initialData }: Props) => {
-  const [editId, setEditId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-
-  const handleCreate = (formData: FormData) => {
-    startTransition(async () => {
-      const result = await createCategoryAction(formData);
-      if (!result.success) {
-        setError(result.error ?? "생성 실패");
-      } else {
-        setShowForm(false);
-        setError(null);
-      }
-    });
-  };
-
-  const handleUpdate = (id: string, formData: FormData) => {
-    startTransition(async () => {
-      const result = await updateCategoryAction(id, formData);
-      if (!result.success) {
-        setError(result.error ?? "수정 실패");
-      } else {
-        setEditId(null);
-        setError(null);
-      }
-    });
-  };
-
-  const handleDelete = (id: string, name: string) => {
-    if (!confirm(`"${name}" 카테고리를 삭제하시겠습니까?`)) return;
-    startTransition(async () => {
-      const result = await deleteCategoryAction(id);
-      if (!result.success) setError(result.error ?? "삭제 실패");
-      else setError(null);
-    });
-  };
+  const {
+    editId,
+    setEditId,
+    showForm,
+    setShowForm,
+    error,
+    isPending,
+    handleCreate,
+    handleUpdate,
+    handleDelete,
+  } = useAdminCrud({
+    create: createCategoryAction,
+    update: updateCategoryAction,
+    remove: deleteCategoryAction,
+    confirmDeleteMessage: (name) => `"${name}" 카테고리를 삭제하시겠습니까?`,
+  });
 
   return (
     <div>

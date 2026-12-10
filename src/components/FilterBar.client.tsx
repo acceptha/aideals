@@ -4,12 +4,7 @@
 // 별도 스토어를 두지 않으므로 직접 진입·새로고침·뒤로가기에서도 버튼 상태와 결과가 항상 일치한다.
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { GENDERS, GENDER_LABEL, isGender, type Gender } from "@/lib/domain";
-
-const COLOR_OPTIONS = [
-  "블랙", "화이트", "베이지", "그레이", "네이비",
-  "브라운", "레드", "블루", "그린", "핑크",
-];
+import { COLORS, GENDERS, GENDER_LABEL, isGender, type Gender } from "@/lib/domain";
 
 export const FilterBar = () => {
   const router = useRouter();
@@ -76,7 +71,7 @@ export const FilterBar = () => {
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-10 shrink-0 text-xs font-semibold text-gray-500">색상</span>
         <div className="flex flex-wrap gap-1.5">
-          {COLOR_OPTIONS.map((color) => (
+          {COLORS.map((color) => (
             <button
               key={color}
               onClick={() => handleColor(color)}
