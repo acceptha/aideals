@@ -13,9 +13,14 @@ vi.mock("@/lib/env", () => ({
 // ── crawlAll mock ──
 const mockCrawlAll = vi.fn();
 const PLATFORM_DELAY_MS = 1500;
+// 고정 로그 메시지는 crawl.ts의 실제 값과 같아야 한다 (crawl.test.ts가 문구를 고정한다)
+const RUN_FAILED_LOG = "[CRAWL_RUN_FAILED] 크롤링 실행 전체 실패";
+const RUN_PARTIAL_LOG = "[CRAWL_RUN_PARTIAL] 크롤링 실행 일부 실패";
 vi.mock("@/lib/scraper/crawl", () => ({
   crawlAll: (...args: unknown[]) => mockCrawlAll(...args),
   PLATFORM_DELAY_MS: 1500,
+  CRAWL_RUN_FAILED_LOG: "[CRAWL_RUN_FAILED] 크롤링 실행 전체 실패",
+  CRAWL_RUN_PARTIAL_LOG: "[CRAWL_RUN_PARTIAL] 크롤링 실행 일부 실패",
 }));
 
 // ── logger mock ──
@@ -23,6 +28,7 @@ vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
 }));
 
+import { logger } from "@/lib/logger";
 import { GET } from "./route";
 
 const createReq = (token?: string) => {
@@ -33,6 +39,31 @@ const createReq = (token?: string) => {
 
 const dummyCtx: RouteContext = { params: Promise.resolve({}) };
 
+const VALID_TOKEN = "test-cron-secret-1234567890";
+
+const NO_SKIPS = {
+  searchUrl: 0,
+  unsupportedPlatform: 0,
+  urlNotAllowed: 0,
+  platformHalted: 0,
+  timeBudget: 0,
+};
+
+/** crawlAll이 돌려주는 요약. 지정하지 않은 값은 "대상 없음" 상태다 */
+const makeSummary = (overrides: Record<string, unknown> = {}) => ({
+  total: 0,
+  success: 0,
+  failed: 0,
+  skipped: 0,
+  skippedByReason: NO_SKIPS,
+  haltedPlatforms: [],
+  stoppedByTimeBudget: false,
+  status: "empty",
+  duration: 0,
+  results: [],
+  ...overrides,
+});
+
 describe("GET /api/cron/crawl", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -40,14 +71,9 @@ describe("GET /api/cron/crawl", () => {
   });
 
   it("유효한 토큰이면 크롤링을 실행하고 요약을 반환한다", async () => {
-    mockCrawlAll.mockResolvedValue({
-      total: 5,
-      success: 4,
-      failed: 1,
-      skipped: 0,
-      duration: 3200,
-      results: [],
-    });
+    mockCrawlAll.mockResolvedValue(
+      makeSummary({ total: 5, success: 4, failed: 1, status: "partial", duration: 3200 }),
+    );
 
     const res = await GET(createReq("test-cron-secret-1234567890"), dummyCtx);
     const body = await res.json();
@@ -64,7 +90,7 @@ describe("GET /api/cron/crawl", () => {
   });
 
   it("배치 크기는 시간 예산 안에 순차 요청할 수 있는 건수를 넘지 않는다", async () => {
-    mockCrawlAll.mockResolvedValue({ total: 0, success: 0, failed: 0, skipped: 0, duration: 0, results: [] });
+    mockCrawlAll.mockResolvedValue(makeSummary());
 
     await GET(createReq("test-cron-secret-1234567890"), dummyCtx);
 
@@ -117,5 +143,132 @@ describe("GET /api/cron/crawl", () => {
     expect(res.status).toBe(500);
     expect(body.code).toBe("INTERNAL_SERVER_ERROR");
     expect(body.message).toBe("서버 내부 오류가 발생했습니다");
+    // 예외로 중단된 실행도 같은 고정 메시지로 찾을 수 있다
+    expect(logger.error).toHaveBeenCalledWith(
+      RUN_FAILED_LOG,
+      expect.objectContaining({
+        context: "cron:crawl",
+        data: expect.objectContaining({ reason: "exception", error: "DB 연결 실패" }),
+      }),
+    );
+  });
+
+  it("시도한 요청이 모두 실패하면 502와 요약이 담긴 에러 본문을 반환하고 고정 메시지로 error 로그를 남긴다", async () => {
+    const skippedByReason = { ...NO_SKIPS, platformHalted: 17 };
+    mockCrawlAll.mockResolvedValue(
+      makeSummary({
+        total: 20,
+        failed: 3,
+        skipped: 17,
+        skippedByReason,
+        haltedPlatforms: ["wconcept"],
+        status: "failed",
+        duration: 5200,
+        results: [{ linkId: "link-1", error: "https://shop.test/secret 접근 실패" }],
+      }),
+    );
+
+    const res = await GET(createReq(VALID_TOKEN), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(502);
+    expect(body).toMatchObject({ status: 502, code: "SCRAPER_RUN_FAILED" });
+    expect(body.message).toEqual(expect.any(String));
+    expect(body.details).toEqual({
+      status: "failed",
+      total: 20,
+      success: 0,
+      failed: 3,
+      skipped: 17,
+      skippedByReason,
+      haltedPlatforms: ["wconcept"],
+      stoppedByTimeBudget: false,
+      duration: 5200,
+    });
+    expect(logger.error).toHaveBeenCalledWith(
+      RUN_FAILED_LOG,
+      expect.objectContaining({
+        context: "cron:crawl",
+        data: expect.objectContaining({
+          reason: "all_requests_failed",
+          status: "failed",
+          failed: 3,
+          haltedPlatforms: ["wconcept"],
+        }),
+      }),
+    );
+    // 링크별 결과(URL이 섞인 메시지)는 응답에도 로그에도 싣지 않는다
+    expect(JSON.stringify(body)).not.toContain("secret");
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain("secret");
+  });
+
+  it("성공과 실패가 섞이면 200과 partial을 반환하고 warn 로그를 남긴다", async () => {
+    const skippedByReason = { ...NO_SKIPS, timeBudget: 2 };
+    mockCrawlAll.mockResolvedValue(
+      makeSummary({
+        total: 8,
+        success: 4,
+        failed: 2,
+        skipped: 2,
+        skippedByReason,
+        stoppedByTimeBudget: true,
+        status: "partial",
+        duration: 40100,
+      }),
+    );
+
+    const res = await GET(createReq(VALID_TOKEN), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toEqual({
+      status: "partial",
+      total: 8,
+      success: 4,
+      failed: 2,
+      skipped: 2,
+      skippedByReason,
+      haltedPlatforms: [],
+      stoppedByTimeBudget: true,
+      duration: 40100,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      RUN_PARTIAL_LOG,
+      expect.objectContaining({
+        context: "cron:crawl",
+        data: expect.objectContaining({ status: "partial", failed: 2 }),
+      }),
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("시도할 요청이 없으면 200과 empty를 반환하고 경고·에러 로그를 남기지 않는다", async () => {
+    const skippedByReason = { ...NO_SKIPS, searchUrl: 3 };
+    mockCrawlAll.mockResolvedValue(
+      makeSummary({ total: 3, skipped: 3, skippedByReason, status: "empty" }),
+    );
+
+    const res = await GET(createReq(VALID_TOKEN), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ status: "empty", total: 3, success: 0, failed: 0, skipped: 3, skippedByReason });
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("모두 성공하면 200과 ok를 반환하고 경고·에러 로그를 남기지 않는다", async () => {
+    mockCrawlAll.mockResolvedValue(
+      makeSummary({ total: 5, success: 5, status: "ok", duration: 9000 }),
+    );
+
+    const res = await GET(createReq(VALID_TOKEN), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ status: "ok", total: 5, success: 5, failed: 0, skipped: 0 });
+    expect(body.results).toBeUndefined();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });

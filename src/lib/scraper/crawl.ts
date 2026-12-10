@@ -11,6 +11,7 @@
  *   → 이번 실행에서 실제로 처리한 링크에만 시도 시각 기록
  *   → 크롤링에 성공한 상품의 representativePrice 동기화 (링크 변경 여부 무관)
  *   → 링크 또는 대표가격이 실제로 바뀐 상품의 캐시만 무효화
+ *   → 요약 반환 (건너뛴 사유별 건수, 중단된 플랫폼, 실행 상태 ok/partial/failed/empty)
  *
  * 시간 제한:
  *   서버리스 함수는 실행 시간이 제한되므로 deadline을 넘기면 새 요청을 시작하지 않고,
@@ -26,6 +27,30 @@ import type { ErrorCode } from "@/lib/api/errorCodes";
 import { getScraperByPlatform, getSupportedPlatforms } from "./registry";
 import { isSearchPageUrl } from "./utils";
 
+/**
+ * 요청하지 않고 건너뛴 사유.
+ * - searchUrl: 상품 상세가 아닌 검색 결과 페이지 URL
+ * - unsupportedPlatform: 레지스트리에 파서가 없는 플랫폼
+ * - urlNotAllowed: 요청할 수 없는 URL (https 아님·허용 호스트 아님·포트/인증 정보 포함·해석 불가)
+ * - platformHalted: 같은 플랫폼이 연속 실패해 이번 실행에서 중단된 뒤 남은 링크
+ * - timeBudget: 시간 예산을 넘겨 요청하지 못한 링크
+ */
+export type CrawlSkipReason =
+  | "searchUrl"
+  | "unsupportedPlatform"
+  | "urlNotAllowed"
+  | "platformHalted"
+  | "timeBudget";
+
+/**
+ * 실행 상태. 시도한 요청(success + failed) 기준으로 정한다.
+ * - ok: 성공이 1건 이상이고 실패·중단된 플랫폼이 없음
+ * - partial: 성공과 실패가 섞였거나, 성공은 있지만 중단된 플랫폼이 있음
+ * - failed: 요청을 시도했지만 한 건도 성공하지 못함
+ * - empty: 시도한 요청이 없음 (대상 없음, 또는 전부 요청 없이 건너뜀)
+ */
+export type CrawlRunStatus = "ok" | "partial" | "failed" | "empty";
+
 /** 크롤링 결과 단건 */
 export interface CrawlLinkResult {
   linkId: string;
@@ -37,7 +62,10 @@ export interface CrawlLinkResult {
   /** 가격 또는 재고 상태가 바뀌었는지 (성공한 경우에만 의미 있음) */
   changed: boolean;
   error?: string;
+  /** 요청했지만 실패한 경우에만 있다 (failed로 집계) */
   errorCode?: ErrorCode;
+  /** 요청하지 않고 건너뛴 경우에만 있다 (skipped로 집계) */
+  skipReason?: CrawlSkipReason;
 }
 
 /** 전체 크롤링 결과 요약 */
@@ -46,8 +74,15 @@ export interface CrawlSummary {
   total: number;
   success: number;
   failed: number;
-  /** 크롤링 대상이 아니거나(검색 URL·허용되지 않은 호스트), 시간 제한·플랫폼 연속 실패로 이번 실행에서 건너뛴 링크 수 */
+  /** 요청하지 않고 건너뛴 링크 수. 항상 skippedByReason의 합과 같다 */
   skipped: number;
+  /** 건너뛴 사유별 건수 */
+  skippedByReason: Record<CrawlSkipReason, number>;
+  /** 연속 실패 임계치에 도달해 이번 실행에서 중단된 플랫폼 (정렬된 플랫폼 키) */
+  haltedPlatforms: string[];
+  /** 시간 예산 때문에 요청하지 못한 링크가 있는지 (skippedByReason.timeBudget > 0) */
+  stoppedByTimeBudget: boolean;
+  status: CrawlRunStatus;
   duration: number;
   results: CrawlLinkResult[];
 }
@@ -82,6 +117,15 @@ const CONSECUTIVE_FAILURE_THRESHOLD = 3;
 
 /** 같은 플랫폼 요청 사이 기본 딜레이 (ms). Cron 배치 크기 계산에도 쓰인다 */
 export const PLATFORM_DELAY_MS = 1500;
+
+/**
+ * 실행 전체 실패 시 error 레벨로 남기는 고정 메시지.
+ * 알림 채널이 연결되기 전까지 Vercel 로그에서 이 문자열로 검색한다 (docs/crawler.md). 문구를 바꾸면 문서도 함께 바꾼다.
+ */
+export const CRAWL_RUN_FAILED_LOG = "[CRAWL_RUN_FAILED] 크롤링 실행 전체 실패";
+
+/** 일부 실패(또는 플랫폼 중단) 시 warn 레벨로 남기는 고정 메시지 */
+export const CRAWL_RUN_PARTIAL_LOG = "[CRAWL_RUN_PARTIAL] 크롤링 실행 일부 실패";
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -133,11 +177,11 @@ const fetchTargetProblem = (productUrl: string, allowedHosts: string[]): string 
   return null;
 };
 
-/** 실패/스킵 결과 생성 */
+/** 실패 결과 생성 — 요청했지만 실패한 링크 (failed로 집계) */
 const failure = (
   link: LinkRow,
   error: string,
-  errorCode?: ErrorCode,
+  errorCode: ErrorCode,
   newPrice: number | null = null,
 ): CrawlLinkResult => ({
   linkId: link.id,
@@ -148,8 +192,29 @@ const failure = (
   newPrice,
   changed: false,
   error,
-  ...(errorCode && { errorCode }),
+  errorCode,
 });
+
+/** 스킵 결과 생성 — 요청하지 않고 건너뛴 링크 (skipped로 집계, 사유 필수) */
+const skip = (link: LinkRow, skipReason: CrawlSkipReason, error: string): CrawlLinkResult => ({
+  linkId: link.id,
+  productId: link.productId,
+  platform: link.platformName,
+  success: false,
+  oldPrice: link.price,
+  newPrice: null,
+  changed: false,
+  error,
+  skipReason,
+});
+
+/** 요약 수치로 실행 상태를 정한다 (CrawlRunStatus 참고) */
+const toRunStatus = (success: number, failed: number, haltedCount: number): CrawlRunStatus => {
+  if (success + failed === 0) return "empty";
+  if (success === 0) return "failed";
+  if (failed > 0 || haltedCount > 0) return "partial";
+  return "ok";
+};
 
 /** 플랫폼 연속 실패 추적 + 로깅 */
 const trackFailure = (
@@ -176,17 +241,17 @@ const trackFailure = (
 
 /**
  * 요청 없이 건너뛸 링크면 스킵 결과를 반환한다 (요청할 링크면 null).
- * 건너뛴 링크는 errorCode가 없어 skipped로 집계되고, 플랫폼 연속 실패 횟수에도 들어가지 않는다.
+ * 건너뛴 링크는 errorCode 대신 skipReason을 가져 skipped로 집계되고, 플랫폼 연속 실패 횟수에도 들어가지 않는다.
  */
 const skipWithoutRequest = (link: LinkRow): CrawlLinkResult | null => {
   // 검색 페이지는 첫 상품 가격으로 덮어쓸 위험이 있어 크롤링하지 않는다
   if (isSearchPageUrl(link.productUrl)) {
-    return failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`);
+    return skip(link, "searchUrl", `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`);
   }
 
   const scraper = getScraperByPlatform(link.platformName);
   if (!scraper) {
-    return failure(link, `지원하지 않는 플랫폼: ${link.platformName}`);
+    return skip(link, "unsupportedPlatform", `지원하지 않는 플랫폼: ${link.platformName}`);
   }
 
   const problem = fetchTargetProblem(link.productUrl, scraper.allowedHosts);
@@ -195,7 +260,7 @@ const skipWithoutRequest = (link: LinkRow): CrawlLinkResult | null => {
       context: "scraper:crawl",
       data: { linkId: link.id, platform: link.platformName, host: hostOf(link.productUrl), reason: problem },
     });
-    return failure(link, `요청할 수 없는 구매처 URL: ${problem}`);
+    return skip(link, "urlNotAllowed", `요청할 수 없는 구매처 URL: ${problem}`);
   }
 
   return null;
@@ -297,7 +362,7 @@ export const crawlLink = async (
 
   const scraper = getScraperByPlatform(link.platformName);
   if (!scraper) {
-    return failure(link, `지원하지 않는 플랫폼: ${link.platformName}`);
+    return skip(link, "unsupportedPlatform", `지원하지 않는 플랫폼: ${link.platformName}`);
   }
 
   // 1단계: HTML fetch
@@ -380,12 +445,12 @@ const crawlPlatformGroup = async (
     const link = links[i];
 
     if (Date.now() >= deadline) {
-      results.push(failure(link, "시간 제한으로 이번 실행에서 건너뜀"));
+      results.push(skip(link, "timeBudget", "시간 제한으로 이번 실행에서 건너뜀"));
       continue;
     }
     const failures = failureCounter.get(platformKey(link.platformName)) ?? 0;
     if (failures >= CONSECUTIVE_FAILURE_THRESHOLD) {
-      results.push(failure(link, `${link.platformName} 연속 실패로 이번 실행에서 건너뜀`));
+      results.push(skip(link, "platformHalted", `${link.platformName} 연속 실패로 이번 실행에서 건너뜀`));
       continue;
     }
 
@@ -512,11 +577,31 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
     groupResults.push(outcome.value);
   }
 
-  // 결과 집계 — errorCode가 없는 실패는 "시도하지 않고 건너뜀"이다
+  // 결과 집계 — 성공이 아닌 결과는 errorCode(요청했지만 실패) 또는 skipReason(요청하지 않음) 중 하나를 가진다
   const results = [...skippedResults, ...groupResults.flat()];
   const success = results.filter((r) => r.success).length;
   const failed = results.filter((r) => !r.success && r.errorCode).length;
   const skipped = results.length - success - failed;
+
+  const skippedByReason: Record<CrawlSkipReason, number> = {
+    searchUrl: 0,
+    unsupportedPlatform: 0,
+    urlNotAllowed: 0,
+    platformHalted: 0,
+    timeBudget: 0,
+  };
+  for (const r of results) {
+    if (!r.success && !r.errorCode && r.skipReason) skippedByReason[r.skipReason] += 1;
+  }
+
+  // 임계치에 도달한 플랫폼은 그 뒤로 요청하지 않으므로 카운터가 다시 내려가지 않는다.
+  // 마지막 링크에서 임계치에 도달해 건너뛴 링크가 없더라도 "중단된 플랫폼"으로 본다 (차단/장애 신호는 같다)
+  const haltedPlatforms = Array.from(failureCounter.entries())
+    .filter(([, count]) => count >= CONSECUTIVE_FAILURE_THRESHOLD)
+    .map(([key]) => key)
+    .sort();
+  const stoppedByTimeBudget = skippedByReason.timeBudget > 0;
+  const status = toRunStatus(success, failed, haltedPlatforms.length);
 
   const succeeded = results.filter((r) => r.success);
   const crawledProductIds = new Set(succeeded.map((r) => r.productId));
@@ -537,11 +622,26 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
       success,
       failed,
       skipped,
+      skippedByReason,
+      haltedPlatforms,
+      stoppedByTimeBudget,
+      status,
       syncedProducts: crawledProductIds.size,
       changedProducts: changedProductIds.size,
       platforms: Array.from(platformGroups.keys()),
     },
   });
 
-  return { total: links.length, success, failed, skipped, duration, results };
+  return {
+    total: links.length,
+    success,
+    failed,
+    skipped,
+    skippedByReason,
+    haltedPlatforms,
+    stoppedByTimeBudget,
+    status,
+    duration,
+    results,
+  };
 };
