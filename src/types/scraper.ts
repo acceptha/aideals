@@ -1,15 +1,11 @@
-/** 크롤러가 파싱하여 반환하는 상품 데이터 */
-export interface ScrapedProduct {
-  /** 상품명 */
-  productName: string;
-  /** 브랜드명 */
-  brandName: string;
-  /** 가격 (원 단위 정수) */
+/**
+ * 크롤러가 상품 상세 페이지에서 읽어 오는 값.
+ * 크롤러는 구매처의 가격·재고만 갱신하므로 그 두 값만 담는다.
+ * (상품명·브랜드 등 쓰지 않는 필드를 필수로 두면 해당 셀렉터만 바뀌어도 가격 갱신이 전부 실패한다)
+ */
+export interface ScrapedPrice {
+  /** 판매가 (원 단위 정수, 0보다 큼) */
   price: number;
-  /** 상품 이미지 URL */
-  imageUrl: string;
-  /** 상품 상세 페이지 URL */
-  productUrl: string;
   /** 재고 여부 */
   inStock: boolean;
 }
@@ -24,8 +20,6 @@ export type ScraperPlatform = "wconcept";
 export interface PlatformScraper {
   /** 플랫폼 식별자 */
   platform: ScraperPlatform;
-  /** 플랫폼 표시 이름 */
-  displayName: string;
-  /** 단일 상품 상세 페이지 HTML에서 상품 정보 파싱. 필수 필드를 읽지 못하면 null */
-  parseProductDetail(html: string): ScrapedProduct | null;
+  /** 단일 상품 상세 페이지 HTML에서 가격·재고 파싱. 가격을 읽지 못하면 null */
+  parseProductDetail(html: string): ScrapedPrice | null;
 }

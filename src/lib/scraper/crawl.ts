@@ -16,8 +16,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { invalidateCache } from "@/lib/cache";
-import { syncRepresentativePrice } from "@/lib/data/products";
+import { refreshProductsPricing } from "@/lib/data/cacheInvalidation";
 import { logger } from "@/lib/logger";
 import { AppError } from "@/lib/api/errors";
 import type { ErrorCode } from "@/lib/api/errorCodes";
@@ -205,7 +204,7 @@ export const crawlLink = async (
     return failure(link, appError.message, appError.code);
   }
 
-  // 2단계: HTML 파싱 (가격이 0이면 셀렉터가 엉뚱한 요소를 읽은 것이므로 실패로 처리한다)
+  // 2단계: 가격·재고 파싱 (가격이 0이면 셀렉터가 엉뚱한 요소를 읽은 것이므로 실패로 처리한다)
   const parsed = scraper.parseProductDetail(html);
   if (!parsed || parsed.price <= 0) {
     const appError = AppError.fromCode(
@@ -285,26 +284,16 @@ const crawlPlatformGroup = async (
 
 /**
  * 변경된 상품의 대표가격을 갱신하고 관련 캐시를 무효화한다.
- * 한 상품의 실패가 나머지 갱신을 막지 않도록 개별 처리한다.
+ * 한 상품의 실패가 나머지 갱신을 막지 않으며, 검색 캐시는 실행당 한 번만 무효화된다.
  */
 const applyPriceChanges = async (productIds: Set<string>): Promise<void> => {
-  const styleIds = new Set<string>();
+  const failures = await refreshProductsPricing(productIds);
 
-  for (const productId of productIds) {
-    try {
-      styleIds.add(await syncRepresentativePrice(productId));
-      await invalidateCache(`product:${productId}*`);
-    } catch (err) {
-      logger.error("대표가격 갱신 실패", {
-        context: "scraper:crawl",
-        data: { productId, error: toMessage(err) },
-      });
-    }
-  }
-
-  // 대표가격은 스타일별 유사 상품 목록에만 노출된다 (스타일 목록·상세 캐시는 가격을 담지 않는다)
-  for (const styleId of styleIds) {
-    await invalidateCache(`style:${styleId}:products*`);
+  for (const { productId, error } of failures) {
+    logger.error("대표가격 갱신 실패", {
+      context: "scraper:crawl",
+      data: { productId, error },
+    });
   }
 };
 

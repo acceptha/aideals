@@ -30,7 +30,7 @@
 3. 플랫폼별로 그룹핑. 플랫폼 간에는 병렬, 같은 플랫폼 안에서는 1.5초 간격으로 순차 요청
 4. 성공 시 `price`, `inStock`, `lastCheckedAt` 갱신
 5. 가격 **또는 재고**가 바뀐 상품의 `representativePrice`를 재고 있는 링크의 최저가로 재계산 (재고 있는 링크가 없으면 0 → 목록에서 제외)
-6. `product:<id>*`, `style:<styleId>:products*` 캐시 무효화
+6. 캐시 무효화 — 바뀐 상품마다 `product:<id>*`, 스타일마다 `style:<styleId>:products*`, 그리고 실행당 한 번 `search:*` (`refreshProductsPricing`, `src/lib/data/cacheInvalidation.ts`)
 
 ### 요청하지 않고 건너뛰는 경우 (skipped)
 
@@ -41,7 +41,7 @@
 ### 실패로 집계하는 경우 (failed)
 
 - 접근 실패(`SCRAPER_TARGET_UNREACHABLE`): 타임아웃, 4xx/5xx, 403·429 차단
-- 파싱 실패(`SCRAPER_PARSE_FAILED`): 필수 필드 누락, 또는 가격을 0으로 읽음
+- 파싱 실패(`SCRAPER_PARSE_FAILED`): 가격을 읽지 못했거나 0으로 읽음. 파서는 가격·재고(`ScrapedPrice`)만 읽으므로 상품명·브랜드 등 다른 요소의 마크업이 바뀌는 것은 실패 사유가 아니다
 - DB 업데이트 실패(`INTERNAL_SERVER_ERROR`)
 
 실패한 링크는 기존 가격을 유지한다. `lastCheckedAt`이 6시간을 넘으면 `/api/products/:id/links`가 `PRICE_DATA_STALE` 경고를 함께 반환한다.
