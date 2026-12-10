@@ -107,6 +107,17 @@ describe("GET /api/styles", () => {
     });
   });
 
+  it("결과가 0건이면 빈 배열과 totalPages 1을 반환한다", async () => {
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
+
+    const res = await GET(new NextRequest("http://localhost:3000/api/styles"), mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toEqual([]);
+    expect(body.pagination).toEqual({ page: 1, limit: 20, total: 0, totalPages: 1 });
+  });
+
   it("잘못된 sort 값이면 400을 반환한다", async () => {
     const req = new NextRequest("http://localhost:3000/api/styles?sort=price");
     const res = await GET(req, mockCtx);

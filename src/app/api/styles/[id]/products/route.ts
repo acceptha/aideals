@@ -5,16 +5,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler, type RouteContext } from "@/lib/api/withErrorHandler";
 import { parseQueryParams } from "@/lib/api/parseQueryParams";
 import { NotFoundError } from "@/lib/api/errors";
-import { getStyleById, getStyleProducts, type ProductSort } from "@/lib/data/styles";
+import { getStyleById, getStyleProducts } from "@/lib/data/styles";
+import { DEFAULT_PRODUCT_SORT, PRODUCT_API_SORT_MAP, PRODUCT_API_SORTS } from "@/lib/domain";
 import { logger } from "@/lib/logger";
 import type { GetProductsParams } from "@/types/api";
-
-/** API의 sort 값 → data 계층 정렬 키 */
-const SORT_MAP: Record<NonNullable<GetProductsParams["sort"]>, ProductSort> = {
-  price: "price_asc",
-  brand: "brand",
-  similarity: "similarity",
-};
 
 export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) => {
   const start = Date.now();
@@ -26,11 +20,11 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
   }
 
   const params = parseQueryParams<GetProductsParams>(req, {
-    sort: { type: "string", enum: ["price", "brand", "similarity"] },
+    sort: { type: "string", enum: [...PRODUCT_API_SORTS] },
   });
 
   const products = await getStyleProducts(id, {
-    sort: SORT_MAP[params.sort ?? "similarity"],
+    sort: params.sort ? PRODUCT_API_SORT_MAP[params.sort] : DEFAULT_PRODUCT_SORT,
   });
 
   logger.info("유사 상품 조회", {

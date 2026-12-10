@@ -6,8 +6,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
 import { parseQueryParams } from "@/lib/api/parseQueryParams";
 import { getStylesPage } from "@/lib/data/styles";
-import { GENDERS } from "@/lib/domain";
+import { GENDERS, STYLE_API_SORTS } from "@/lib/domain";
 import { logger } from "@/lib/logger";
+import { buildPagination } from "@/utils/pagination";
 import type { GetStylesParams } from "@/types/api";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
@@ -19,7 +20,7 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     color: { type: "string" },
     page: { type: "number", default: 1, min: 1 },
     limit: { type: "number", default: 20, min: 1, max: 100 },
-    sort: { type: "string", enum: ["createdAt_desc", "celebName_asc"] },
+    sort: { type: "string", enum: [...STYLE_API_SORTS] },
   });
 
   const { styles, total } = await getStylesPage(params);
@@ -32,11 +33,6 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
 
   return NextResponse.json({
     data: styles,
-    pagination: {
-      page: params.page,
-      limit: params.limit,
-      total,
-      totalPages: Math.ceil(total / params.limit),
-    },
+    pagination: buildPagination(params.page, params.limit, total),
   });
 });
