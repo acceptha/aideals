@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ── Prisma mock ──
 const mockFindMany = vi.fn();
@@ -38,10 +38,13 @@ vi.mock("@/lib/logger", () => ({
 
 // ── Registry mock ──
 // 엔진 테스트는 실제 플랫폼 파서와 분리한다. 가짜 파서는 "가격|재고" 형식의 본문을 읽는다.
+// 본문이 "throw"이면 파서 내부 버그처럼 예외를 던진다.
 // siteA는 표기가 두 가지("가게a", "shop-a")이고 siteB는 별도 사이트다.
+const PARSER_CRASH_HTML = "throw";
 const fakeScraper = (platform: string) => ({
   platform,
   parseProductDetail: (html: string) => {
+    if (html === PARSER_CRASH_HTML) throw new Error("파서 내부 오류");
     const match = /^(\d+)\|(in|out)$/.exec(html.trim());
     if (!match) return null;
     return { price: Number(match[1]), inStock: match[2] === "in" };
@@ -86,11 +89,56 @@ const makeLink = (overrides: Partial<{
 const run = (fetchFn: (url: string) => Promise<string>, options: object = {}) =>
   crawlAll({ fetchFn, platformDelayMs: 0, ...options });
 
+/** 시도 시각 기록(updateMany)에 넘어간 링크 id. 호출이 없었으면 빈 배열 */
+const attemptedIds = (callIndex = 0): string[] => {
+  const call = mockUpdateMany.mock.calls[callIndex] as [{ where: { id: { in: string[] } } }] | undefined;
+  return call ? call[0].where.id.in : [];
+};
+
+// ── 시간 예산 테스트용 (가짜 타이머) ──
+const FETCH_MS = 1000;
+const DELAY_MS = 500;
+/** 요청 1건 = 딜레이 500ms + 응답 1000ms. 이 예산으로는 2건까지만 시작할 수 있다 (0ms, 1500ms 시작 → 3000ms에 마감 초과) */
+const BUDGET_FOR_TWO_MS = 2000;
+
+/** FETCH_MS 뒤에 응답하는 fetch. failUrls에 포함된 URL은 같은 시간 뒤에 실패한다 */
+const slowFetch = (failUrls: string[] = []) =>
+  vi.fn().mockImplementation(
+    (url: string) =>
+      new Promise<string>((resolve, reject) =>
+        setTimeout(
+          () => (failUrls.includes(url) ? reject(new Error("HTTP 500")) : resolve(DETAIL_HTML)),
+          FETCH_MS,
+        ),
+      ),
+  );
+
+/** 가짜 타이머를 끝까지 돌리며 crawlAll을 실행한다 */
+const runTimed = async (fetchFn: (url: string) => Promise<string>, options: object = {}) => {
+  const pending = crawlAll({
+    fetchFn,
+    platformDelayMs: DELAY_MS,
+    timeBudgetMs: BUDGET_FOR_TWO_MS,
+    ...options,
+  });
+  await vi.runAllTimersAsync();
+  return pending;
+};
+
+const productUrl = (n: number | string) => `https://shop-a.test/products/${n}`;
+
 beforeEach(() => {
+  // clearAllMocks는 구현을 지우지 않으므로 이전 테스트의 구현이 남지 않게 reset한다
+  mockFindMany.mockReset();
+  mockUpdateMany.mockReset();
   vi.clearAllMocks();
   mockLinkUpdate.mockResolvedValue({});
   mockUpdateMany.mockResolvedValue({ count: 0 });
   mockQueryRaw.mockResolvedValue([{ styleId: "style-1" }]);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 // ─── crawlLink ───
@@ -244,18 +292,144 @@ describe("crawlAll", () => {
     expect(query.where.platformName.mode).toBe("insensitive");
   });
 
-  it("결과와 무관하게 배치 전체의 시도 시각을 기록한다", async () => {
+  it("요청한 링크는 성공·실패와 무관하게 시도 시각을 한 번의 쿼리로 기록한다", async () => {
     mockFindMany.mockResolvedValue([
-      makeLink({ id: "link-1" }),
-      makeLink({ id: "link-2", productUrl: "https://shop-a.test/search/goods?keyword=a" }),
+      makeLink({ id: "link-1", productUrl: productUrl(1) }),
+      makeLink({ id: "link-2", productUrl: productUrl(2) }),
     ]);
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url === productUrl(1) ? Promise.reject(new Error("HTTP 500")) : Promise.resolve(DETAIL_HTML),
+    );
 
-    await run(vi.fn().mockRejectedValue(new Error("HTTP 403")));
+    const summary = await run(fetchFn);
 
+    expect(summary).toMatchObject({ success: 1, failed: 1 });
+    expect(mockUpdateMany).toHaveBeenCalledTimes(1);
     expect(mockUpdateMany).toHaveBeenCalledWith({
       where: { id: { in: ["link-1", "link-2"] } },
       data: { lastAttemptedAt: expect.any(Date) },
     });
+  });
+
+  it("검색 페이지 URL로 건너뛴 링크도 시도 시각을 기록해 큐 앞을 막지 않게 한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productUrl: "https://shop-a.test/search/goods?keyword=a" }),
+      makeLink({ id: "link-2", productUrl: productUrl(2) }),
+    ]);
+
+    await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(attemptedIds().sort()).toEqual(["link-1", "link-2"]);
+  });
+
+  it("시간 제한으로 건너뛴 링크에는 시도 시각을 기록하지 않는다", async () => {
+    vi.useFakeTimers();
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "search-1", productUrl: "https://shop-a.test/search/goods?keyword=a" }),
+      ...[1, 2, 3, 4].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    ]);
+    // 첫 요청은 실패, 두 번째는 성공. 세 번째부터는 시간 예산을 넘겨 요청하지 않는다
+    const fetchFn = slowFetch([productUrl(1)]);
+
+    const summary = await runTimed(fetchFn);
+
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(summary).toMatchObject({ total: 5, success: 1, failed: 1, skipped: 3 });
+    expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+    // 검색 URL 스킵 + 실패한 요청 + 성공한 요청만 포함, 시간 제한으로 못 돈 link-3·link-4는 제외
+    expect(attemptedIds().sort()).toEqual(["link-1", "link-2", "search-1"]);
+  });
+
+  it("시간 제한으로 못 돈 링크는 다음 실행에서 먼저 선택되어 배치 뒤쪽 링크도 차례가 온다", async () => {
+    vi.useFakeTimers();
+    // lastAttemptedAt 오름차순(null 우선) → id 순 조회와 updateMany를 흉내 내는 메모리 큐
+    const rows = [1, 2, 3, 4, 5].map((n) => ({
+      ...makeLink({ id: `link-${n}`, productId: `prod-${n}`, productUrl: productUrl(n) }),
+      lastAttemptedAt: null as Date | null,
+    }));
+    mockFindMany.mockImplementation(async ({ take }: { take?: number }) =>
+      [...rows]
+        .sort(
+          (a, b) =>
+            (a.lastAttemptedAt?.getTime() ?? -1) - (b.lastAttemptedAt?.getTime() ?? -1) ||
+            a.id.localeCompare(b.id),
+        )
+        .slice(0, take),
+    );
+    mockUpdateMany.mockImplementation(
+      async (args: { where: { id: { in: string[] } }; data: { lastAttemptedAt: Date } }) => {
+        for (const row of rows) {
+          if (args.where.id.in.includes(row.id)) row.lastAttemptedAt = args.data.lastAttemptedAt;
+        }
+        return { count: args.where.id.in.length };
+      },
+    );
+    const fetchFn = slowFetch();
+
+    // 배치(5건)가 한 번에 돌 수 있는 양(2건)보다 크다
+    await runTimed(fetchFn, { limit: 5 });
+    await runTimed(fetchFn, { limit: 5 });
+    await runTimed(fetchFn, { limit: 5 });
+
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([
+      productUrl(1),
+      productUrl(2),
+      productUrl(3),
+      productUrl(4),
+      productUrl(5),
+      productUrl(1),
+    ]);
+    expect(attemptedIds(0)).toEqual(["link-1", "link-2"]);
+    expect(attemptedIds(1)).toEqual(["link-3", "link-4"]);
+    expect(attemptedIds(2)).toEqual(["link-5", "link-1"]);
+  });
+
+  it("플랫폼 연속 실패로 건너뛴 링크에는 시도 시각을 기록하지 않아 다음 실행에서 다시 시도한다", async () => {
+    mockFindMany.mockResolvedValue(
+      [1, 2, 3, 4, 5].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    );
+
+    await run(vi.fn().mockRejectedValue(new Error("HTTP 403")));
+
+    expect(attemptedIds()).toEqual(["link-1", "link-2", "link-3"]);
+  });
+
+  it("요청한 링크가 하나도 없으면 시도 시각을 기록하지 않는다", async () => {
+    mockFindMany.mockResolvedValue([makeLink({ id: "link-1" })]);
+    const fetchFn = vi.fn();
+
+    const summary = await run(fetchFn, { timeBudgetMs: 0 });
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(summary.skipped).toBe(1);
+    expect(mockUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("한 링크 처리 중 예외가 나도 그때까지 처리한 링크의 시도 시각은 기록하고 예외를 다시 던진다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productUrl: productUrl(1) }),
+      makeLink({ id: "link-2", productUrl: productUrl(2) }),
+      makeLink({ id: "link-3", productUrl: productUrl(3) }),
+      makeLink({ id: "b-1", platformName: "가게B", productUrl: "https://shop-b.test/products/9" }),
+    ]);
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(url === productUrl(2) ? PARSER_CRASH_HTML : DETAIL_HTML),
+    );
+
+    await expect(run(fetchFn)).rejects.toThrow("파서 내부 오류");
+
+    // 예외를 낸 link-2까지 포함 (큐 맨 앞에 남아 매 실행을 막지 않게), 요청하지 못한 link-3은 제외
+    expect(attemptedIds().sort()).toEqual(["b-1", "link-1", "link-2"]);
+  });
+
+  it("시도 시각 기록이 실패해도 가격 변경의 대표가격 갱신은 마친 뒤 에러를 던진다", async () => {
+    mockFindMany.mockResolvedValue([makeLink({ id: "link-1", productId: "prod-1", price: 50000 })]);
+    mockUpdateMany.mockRejectedValue(new Error("DB 연결 오류"));
+
+    await expect(run(vi.fn().mockResolvedValue(DETAIL_HTML))).rejects.toThrow("DB 연결 오류");
+
+    expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
   });
 
   it("가격 변경 시 대표가격을 갱신하고 해당 상품·스타일 상품 목록·검색 캐시를 무효화한다", async () => {
@@ -397,16 +571,15 @@ describe("crawlAll", () => {
   });
 
   it("시간 예산을 넘기면 새 요청을 시작하지 않고, 그때까지의 변경은 반영한다", async () => {
+    vi.useFakeTimers();
     mockFindMany.mockResolvedValue([
       makeLink({ id: "link-1", productId: "prod-1", productUrl: "https://shop-a.test/products/1" }),
       makeLink({ id: "link-2", productId: "prod-2", productUrl: "https://shop-a.test/products/2" }),
     ]);
-    // 첫 요청이 예산(20ms)보다 오래 걸린다
-    const fetchFn = vi.fn().mockImplementation(
-      () => new Promise((resolve) => setTimeout(() => resolve(DETAIL_HTML), 40)),
-    );
+    // 첫 요청(1000ms)이 예산(500ms)보다 오래 걸린다
+    const fetchFn = slowFetch();
 
-    const summary = await run(fetchFn, { timeBudgetMs: 20 });
+    const summary = await runTimed(fetchFn, { timeBudgetMs: FETCH_MS / 2 });
 
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(summary.success).toBe(1);

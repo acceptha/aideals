@@ -6,13 +6,15 @@
  * Vercel Cron(/api/cron/crawl)과 수동 스크립트(scripts/crawl-prices.ts) 양쪽에서 호출한다.
  *
  * 흐름:
- *   배치 조회(lastAttemptedAt 오름차순) → 시도 시각 기록 → 플랫폼별 그룹핑
+ *   배치 조회(lastAttemptedAt 오름차순) → 플랫폼별 그룹핑
  *   → productUrl로 HTML fetch → 파서로 가격/재고 추출 → PurchaseLink update
+ *   → 이번 실행에서 실제로 처리한 링크에만 시도 시각 기록
  *   → 변경된 상품의 representativePrice 갱신 → 관련 캐시 무효화
  *
  * 시간 제한:
  *   서버리스 함수는 실행 시간이 제한되므로 deadline을 넘기면 새 요청을 시작하지 않고,
- *   그때까지의 결과로 마무리(대표가격 갱신·캐시 무효화)한다. 못 돈 링크는 다음 실행에서 처리된다.
+ *   그때까지의 결과로 마무리(대표가격 갱신·캐시 무효화)한다. 못 돈 링크는 시도 시각을 남기지 않으므로
+ *   큐 앞에 그대로 남아 다음 실행에서 먼저 처리된다.
  */
 
 import { prisma } from "@/lib/prisma";
@@ -77,8 +79,8 @@ type FailureCounter = Map<string, number>;
 /** 같은 플랫폼에서 이 횟수만큼 연속 실패하면 차단/장애로 보고 이번 실행에서 그 플랫폼을 중단한다 */
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
 
-/** 같은 플랫폼 요청 사이 기본 딜레이 (ms) */
-const PLATFORM_DELAY_MS = 1500;
+/** 같은 플랫폼 요청 사이 기본 딜레이 (ms). Cron 배치 크기 계산에도 쓰인다 */
+export const PLATFORM_DELAY_MS = 1500;
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -252,6 +254,9 @@ export const crawlLink = async (
 /**
  * 단일 플랫폼 그룹을 순차 크롤링 (요청 간 딜레이 포함).
  * 시간 예산을 넘겼거나 연속 실패 임계치에 도달하면 남은 링크는 건너뛴다.
+ *
+ * @param handledIds - 요청을 시작한 링크의 id를 여기에 담는다. 시간 제한·플랫폼 중단으로
+ *   건너뛴 링크는 담지 않는다 (시도 시각을 남기지 않아야 다음 실행에서 먼저 처리된다).
  */
 const crawlPlatformGroup = async (
   links: LinkRow[],
@@ -259,6 +264,7 @@ const crawlPlatformGroup = async (
   failureCounter: FailureCounter,
   deadline: number,
   platformDelayMs: number,
+  handledIds: Set<string>,
 ): Promise<CrawlLinkResult[]> => {
   const results: CrawlLinkResult[] = [];
 
@@ -276,10 +282,25 @@ const crawlPlatformGroup = async (
     }
 
     if (i > 0 && platformDelayMs > 0) await delay(platformDelayMs);
+    // 요청 전에 담는다 — 처리 중 예외가 나도 그 링크는 "시도한 링크"로 남아 큐 맨 앞을 계속 막지 않는다
+    handledIds.add(link.id);
     results.push(await crawlLink(link, fetchFn, failureCounter));
   }
 
   return results;
+};
+
+/**
+ * 이번 실행에서 실제로 처리한 링크에만 시도 시각을 남긴다 (쓰기 쿼리 1회).
+ * 배치 전체가 아니라 처리한 링크만 기록해야, 시간 제한으로 못 돈 링크가 다음 실행에서 앞 순서를 유지한다.
+ */
+const recordAttempts = async (handledIds: Set<string>): Promise<void> => {
+  if (handledIds.size === 0) return;
+
+  await prisma.purchaseLink.updateMany({
+    where: { id: { in: Array.from(handledIds) } },
+    data: { lastAttemptedAt: new Date() },
+  });
 };
 
 /**
@@ -329,13 +350,10 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
     },
   });
 
-  // 결과와 무관하게 시도 시각을 먼저 남긴다. 실패·스킵된 링크도 큐 뒤로 보내 다음 배치가 다른 링크를 보게 한다.
-  if (links.length > 0) {
-    await prisma.purchaseLink.updateMany({
-      where: { id: { in: links.map((link) => link.id) } },
-      data: { lastAttemptedAt: new Date() },
-    });
-  }
+  // 시도 시각을 남길 링크 — 요청을 시작했거나(성공·실패 무관), 영구적인 사유로 건너뛴 링크.
+  // 시간 제한·플랫폼 연속 실패로 건너뛴 링크는 넣지 않는다. 배치 전체에 미리 기록하면 못 돈 링크도
+  // 같은 시각을 받아, 다음 실행에서 id 순으로 다시 앞쪽 링크만 돌고 뒤쪽은 영영 차례가 오지 않는다.
+  const handledIds = new Set<string>();
 
   // 플랫폼별 그룹핑 (검색 페이지 URL은 요청 없이 스킵)
   const skippedResults: CrawlLinkResult[] = [];
@@ -343,6 +361,8 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
 
   for (const link of links) {
     if (isSearchPageUrl(link.productUrl)) {
+      // 다음에도 크롤링하지 않을 링크다. 시도한 것으로 남겨 큐 앞을 막지 않게 한다
+      handledIds.add(link.id);
       skippedResults.push(failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`));
       continue;
     }
@@ -352,11 +372,26 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
 
   // 플랫폼별 병렬 실행, 같은 플랫폼 내에서는 딜레이 포함 순차 실행
   const failureCounter: FailureCounter = new Map();
-  const groupResults = await Promise.all(
+  // allSettled: 한 그룹이 예외로 끝나도 나머지 그룹이 끝난 뒤에 시도 시각을 한 번에 기록하기 위함
+  const settled = await Promise.allSettled(
     Array.from(platformGroups.values()).map((group) =>
-      crawlPlatformGroup(group, fetchFn, failureCounter, deadline, platformDelayMs),
+      crawlPlatformGroup(group, fetchFn, failureCounter, deadline, platformDelayMs, handledIds),
     ),
   );
+
+  // 시도 시각 기록이 실패해도 이미 반영된 가격 변경의 마무리(대표가격·캐시)는 끝낸 뒤에 다시 던진다
+  let recordError: unknown;
+  try {
+    await recordAttempts(handledIds);
+  } catch (err) {
+    recordError = err;
+  }
+
+  const groupResults: CrawlLinkResult[][] = [];
+  for (const outcome of settled) {
+    if (outcome.status === "rejected") throw outcome.reason;
+    groupResults.push(outcome.value);
+  }
 
   // 결과 집계 — errorCode가 없는 실패는 "시도하지 않고 건너뜀"이다
   const results = [...skippedResults, ...groupResults.flat()];
@@ -368,6 +403,8 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
     results.filter((r) => r.success && r.changed).map((r) => r.productId),
   );
   await applyPriceChanges(changedProductIds);
+
+  if (recordError !== undefined) throw recordError;
 
   const duration = Date.now() - start;
 

@@ -12,8 +12,10 @@ vi.mock("@/lib/env", () => ({
 
 // ── crawlAll mock ──
 const mockCrawlAll = vi.fn();
+const PLATFORM_DELAY_MS = 1500;
 vi.mock("@/lib/scraper/crawl", () => ({
   crawlAll: (...args: unknown[]) => mockCrawlAll(...args),
+  PLATFORM_DELAY_MS: 1500,
 }));
 
 // ── logger mock ──
@@ -59,6 +61,23 @@ describe("GET /api/cron/crawl", () => {
       limit: expect.any(Number),
       timeBudgetMs: expect.any(Number),
     });
+  });
+
+  it("배치 크기는 시간 예산 안에 순차 요청할 수 있는 건수를 넘지 않는다", async () => {
+    mockCrawlAll.mockResolvedValue({ total: 0, success: 0, failed: 0, skipped: 0, duration: 0, results: [] });
+
+    await GET(createReq("test-cron-secret-1234567890"), dummyCtx);
+
+    const { limit, timeBudgetMs } = mockCrawlAll.mock.calls[0][0] as {
+      limit: number;
+      timeBudgetMs: number;
+    };
+    // 응답이 즉시 온다고 해도 요청 간 딜레이 때문에 이 건수가 상한이다
+    const maxRequests = Math.floor(timeBudgetMs / PLATFORM_DELAY_MS) + 1;
+    expect(limit).toBe(20);
+    expect(limit).toBeLessThanOrEqual(maxRequests);
+    // 함수 실행 제한(60초) 안에 마무리할 여유가 있어야 한다
+    expect(timeBudgetMs).toBeLessThan(60_000);
   });
 
   it("토큰이 없으면 401을 반환한다", async () => {
