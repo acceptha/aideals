@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildBlurUrl, cloudinaryLoader } from "./image";
+import { cloudinaryLoader, isCloudinaryUrl } from "./image";
 
 const CLOUDINARY_URL =
   "https://res.cloudinary.com/demo/image/upload/v1/aideals/styles/a.jpg";
@@ -31,10 +31,11 @@ describe("image", () => {
     ).toBe("https://images.unsplash.com/photo-1?ixid=abc&w=640");
   });
 
-  // ── buildBlurUrl ──
+  // ── isCloudinaryUrl ──
 
-  it("blur URL은 Cloudinary URL에만 생성한다", () => {
-    expect(buildBlurUrl(CLOUDINARY_URL)).toContain("e_blur:1000");
-    expect(buildBlurUrl("https://placehold.co/1")).toBeUndefined();
+  it("Cloudinary 업로드 URL만 변환 대상으로 판별한다", () => {
+    expect(isCloudinaryUrl(CLOUDINARY_URL)).toBe(true);
+    expect(isCloudinaryUrl("https://placehold.co/1")).toBe(false);
+    expect(isCloudinaryUrl("https://res.cloudinary.com/demo/video/upload/a.mp4")).toBe(false);
   });
 });

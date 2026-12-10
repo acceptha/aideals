@@ -19,7 +19,8 @@ export const StyleCard = ({ style }: StyleCardProps) => {
           alt={`${style.celebName} 스타일`}
           fill
           className="object-cover transition-transform duration-300 group-hover:scale-105"
-          sizes="(max-width: 768px) 50vw, 25vw"
+          // 컨테이너 max-w-5xl(1024px) - px-4 = 992px, gap-4. 2 / 4(md)열 그리드 기준
+          sizes="(min-width: 1024px) 236px, (min-width: 768px) calc(25vw - 20px), calc(50vw - 24px)"
         />
       </div>
       <div className="flex flex-col gap-1 px-1">
