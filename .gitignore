@@ -51,9 +51,6 @@ next-env.d.ts
 # os
 Thumbs.db
 
-# prisma
-prisma/migrations/**/migration_lock.toml
-
 # puppeteer / chromium
 .cache/puppeteer/
 

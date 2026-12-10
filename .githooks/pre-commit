@@ -1,0 +1,110 @@
+#!/bin/sh
+#
+# pre-commit hook for aideals project
+# 커밋 시 보안 관련 자동 검증만 수행한다 (빠른 shell 검사).
+# 환경 변수 full 검증(키 + 형식 + DB)은 npm run dev/build 시점에 validate-env.ts가 처리한다.
+#
+
+# ============================================================
+# 1. .env 파일 커밋 방지
+# ============================================================
+# .env.example은 허용, .env / .env.local / .env.production 등은 차단
+
+ENV_FILES=$(git diff --cached --name-only | grep -E '^\.env(\..+)?$' | grep -v '\.env\.example$')
+
+if [ -n "$ENV_FILES" ]; then
+  echo ""
+  echo "=========================================================="
+  echo "  [COMMIT REJECTED] .env 파일이 스테이징에 포함되어 있습니다!"
+  echo "=========================================================="
+  echo ""
+  echo "  차단된 파일:"
+  echo "$ENV_FILES" | while read -r f; do
+    echo "    ❌ $f"
+  done
+  echo ""
+  echo "  .env 파일에는 시크릿이 포함되어 있으므로 Git에 커밋하면 안 됩니다."
+  echo "  스테이징에서 제거하세요:"
+  echo ""
+  echo "$ENV_FILES" | while read -r f; do
+    echo "    git reset HEAD $f"
+  done
+  echo ""
+  echo "  허용되는 파일: .env.example (값 없이 키만 기재)"
+  echo "  상세 규칙: PROJECT_RULES.md > 2. 환경 변수 관리 참고"
+  echo "=========================================================="
+  echo ""
+  exit 1
+fi
+
+# ============================================================
+# 2. .env.example ↔ .env.local 필수 키 동기화 검증
+# ============================================================
+# .env.example에 정의된 주석 해제 상태의 키가 .env.local에도 존재하는지 검증한다.
+# 커밋 전 환경 변수 누락을 조기에 감지하여 런타임 에러를 방지한다.
+
+ENV_EXAMPLE=".env.example"
+ENV_LOCAL=".env.local"
+
+if [ -f "$ENV_EXAMPLE" ] && [ -f "$ENV_LOCAL" ]; then
+  # .env.example에서 주석 해제된 키만 추출 (# 으로 시작하지 않는 KEY=value 라인)
+  EXAMPLE_KEYS=$(grep -E '^[A-Z_]+=.*' "$ENV_EXAMPLE" | cut -d'=' -f1 | sort)
+  LOCAL_KEYS=$(grep -E '^[A-Z_]+=.*' "$ENV_LOCAL" | cut -d'=' -f1 | sort)
+
+  MISSING_KEYS=""
+  for key in $EXAMPLE_KEYS; do
+    if ! echo "$LOCAL_KEYS" | grep -qw "$key"; then
+      MISSING_KEYS="$MISSING_KEYS $key"
+    fi
+  done
+
+  if [ -n "$MISSING_KEYS" ]; then
+    echo ""
+    echo "=========================================================="
+    echo "  [COMMIT WARNING] .env.local에 누락된 환경 변수가 있습니다!"
+    echo "=========================================================="
+    echo ""
+    echo "  .env.example에는 있지만 .env.local에 없는 키:"
+    for key in $MISSING_KEYS; do
+      echo "    ⚠ $key"
+    done
+    echo ""
+    echo "  .env.local에 해당 키를 추가하세요."
+    echo "  참고: PROJECT_RULES.md > 2. 환경 변수 관리"
+    echo "=========================================================="
+    echo ""
+    exit 1
+  fi
+fi
+
+# ============================================================
+# 3. NEXT_PUBLIC_ 시크릿 유출 감지
+# ============================================================
+# 스테이징된 파일에서 NEXT_PUBLIC_ + 시크릿 키워드 조합을 감지한다.
+
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(ts|tsx|js|jsx|env)$' || true)
+
+if [ -n "$STAGED_FILES" ]; then
+  SECRET_LEAK=$(echo "$STAGED_FILES" | xargs grep -l 'NEXT_PUBLIC_.*\(SECRET\|TOKEN\|PASSWORD\|PRIVATE_KEY\)' 2>/dev/null || true)
+
+  if [ -n "$SECRET_LEAK" ]; then
+    echo ""
+    echo "=========================================================="
+    echo "  [COMMIT WARNING] NEXT_PUBLIC_ 시크릿 유출 가능성 감지!"
+    echo "=========================================================="
+    echo ""
+    echo "  다음 파일에서 NEXT_PUBLIC_ + 시크릿 키워드 조합이 발견되었습니다:"
+    echo "$SECRET_LEAK" | while read -r f; do
+      echo "    ⚠ $f"
+    done
+    echo ""
+    echo "  NEXT_PUBLIC_ 접두사가 붙은 변수는 브라우저에 노출됩니다."
+    echo "  시크릿에 이 접두사를 사용하고 있지 않은지 확인하세요."
+    echo "=========================================================="
+    echo ""
+    exit 1
+  fi
+fi
+
+# 모든 검증 통과
+exit 0

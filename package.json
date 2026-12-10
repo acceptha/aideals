@@ -9,10 +9,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "hooks:install": "git config core.hooksPath .githooks",
     "validate-env": "npx tsx scripts/validate-env.ts",
     "validate-env:skip-db": "npx tsx scripts/validate-env.ts --skip-db",
-    "commit": "bash scripts/commit.sh",
-    "commit:only": "bash scripts/commit.sh --no-push",
     "crawl": "npx tsx scripts/crawl-prices.ts",
     "set-admin": "npx tsx scripts/set-admin.ts"
   },
@@ -27,8 +29,7 @@
     "next-auth": "^5.0.0-beta.31",
     "prisma": "^5.22.0",
     "react": "^19.2.4",
-    "react-dom": "^19.2.4",
-    "zustand": "^5.0.12"
+    "react-dom": "^19.2.4"
   },
   "prisma": {
     "seed": "npx tsx prisma/seed.ts"

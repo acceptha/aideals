@@ -1,0 +1,229 @@
+#!/bin/sh
+#
+# prepare-commit-msg hook for aideals project
+# git commit 시 커밋 메시지 추천과 컨벤션 요약을 주석으로 삽입한다.
+# (COMMIT_CONVENTION.md 파일을 실제로 읽어 type/scope 목록을 동적으로 표시)
+#
+
+COMMIT_MSG_FILE="$1"
+COMMIT_SOURCE="$2"
+
+# merge, squash 커밋은 건너뜀
+if [ "$COMMIT_SOURCE" = "merge" ] || [ "$COMMIT_SOURCE" = "squash" ]; then
+  exit 0
+fi
+
+# ============================================================
+# COMMIT_CONVENTION.md 경로
+# ============================================================
+PROJECT_ROOT="$(git rev-parse --show-toplevel)"
+CONVENTION_FILE="$PROJECT_ROOT/COMMIT_CONVENTION.md"
+
+# ============================================================
+# 변경 파일 분석
+# ============================================================
+STAGED_FILES=$(git diff --cached --name-only 2>/dev/null)
+
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+# 파일 경로별 scope 매핑
+get_scope() {
+  local file="$1"
+  case "$file" in
+    *categories* | *CategoryGrid*)           echo "category" ;;
+    *styles* | *StyleCard* | *FilterBar*)    echo "style" ;;
+    *products* | *ProductCompare*)           echo "product" ;;
+    *PurchaseLink* | */links/*)              echo "purchase" ;;
+    *search* | *SearchBar*)                  echo "search" ;;
+    src/components/ui/*)                     echo "ui" ;;
+    *layout* | *Layout* | *nav*)             echo "layout" ;;
+    *auth* | *nextauth* | *NextAuth*)        echo "auth" ;;
+    prisma/* | *schema.prisma | *seed*)      echo "prisma" ;;
+    *redis* | *cache*)                       echo "cache" ;;
+    *scraper* | *cheerio* | *puppeteer*)     echo "scraper" ;;
+    *cloudinary* | *image*)                  echo "image" ;;
+    *pwa* | *manifest* | *sw.*)             echo "pwa" ;;
+    *stores/* | *Store*)                     echo "store" ;;
+    src/app/api/*)                           echo "api" ;;
+    *config* | tsconfig* | next.config* | tailwind.config* | .eslintrc*) echo "config" ;;
+    package.json | package-lock.json)        echo "deps" ;;
+    .github/* | *ci* | *deploy*)            echo "cicd" ;;
+    *.md | *.txt | docs/*)                   echo "docs" ;;
+    *.test.* | *.spec.* | __tests__/*)      echo "test" ;;
+    *)                                       echo "" ;;
+  esac
+}
+
+# 주요 scope 결정
+PRIMARY_SCOPE=""
+SCOPE_FREQ=""
+while IFS= read -r file; do
+  s=$(get_scope "$file")
+  if [ -n "$s" ]; then
+    SCOPE_FREQ="$SCOPE_FREQ $s"
+  fi
+done <<< "$STAGED_FILES"
+
+if [ -n "$SCOPE_FREQ" ]; then
+  PRIMARY_SCOPE=$(echo "$SCOPE_FREQ" | tr ' ' '\n' | sort | uniq -c | sort -rn | head -1 | awk '{print $2}')
+fi
+
+if [ -z "$PRIMARY_SCOPE" ]; then
+  PRIMARY_SCOPE="config"
+fi
+
+# 파일 변경 유형 확인
+NEW_FILES=$(git diff --cached --diff-filter=A --name-only 2>/dev/null | wc -l | tr -d ' ')
+MOD_FILES=$(git diff --cached --diff-filter=M --name-only 2>/dev/null | wc -l | tr -d ' ')
+DEL_FILES=$(git diff --cached --diff-filter=D --name-only 2>/dev/null | wc -l | tr -d ' ')
+FILE_COUNT=$(echo "$STAGED_FILES" | wc -l | tr -d ' ')
+
+# 동작 동사 결정
+if [ "$NEW_FILES" -gt 0 ] && [ "$MOD_FILES" -eq 0 ] && [ "$DEL_FILES" -eq 0 ]; then
+  ACTION="추가"
+  TYPE1="feat"
+elif [ "$NEW_FILES" -eq 0 ] && [ "$MOD_FILES" -gt 0 ] && [ "$DEL_FILES" -eq 0 ]; then
+  ACTION="수정"
+  TYPE1="fix"
+elif [ "$NEW_FILES" -eq 0 ] && [ "$MOD_FILES" -eq 0 ] && [ "$DEL_FILES" -gt 0 ]; then
+  ACTION="제거"
+  TYPE1="refactor"
+else
+  ACTION="구현"
+  TYPE1="feat"
+fi
+
+# 대표 파일명
+FIRST_FILE=$(echo "$STAGED_FILES" | head -1)
+FIRST_BASENAME=$(basename "$FIRST_FILE" | sed 's/\.[^.]*$//')
+case "$FIRST_BASENAME" in
+  page|route|layout|index)
+    FIRST_BASENAME=$(echo "$FIRST_FILE" | awk -F'/' '{print $(NF-1)}')
+    ;;
+esac
+
+# scope별 설명
+case "$PRIMARY_SCOPE" in
+  category)  SCOPE_DESC="카테고리" ;;
+  style)     SCOPE_DESC="셀럽 스타일" ;;
+  product)   SCOPE_DESC="상품 비교" ;;
+  purchase)  SCOPE_DESC="구매처" ;;
+  search)    SCOPE_DESC="검색" ;;
+  ui)        SCOPE_DESC="공통 UI" ;;
+  layout)    SCOPE_DESC="레이아웃" ;;
+  auth)      SCOPE_DESC="인증" ;;
+  prisma)    SCOPE_DESC="DB 스키마" ;;
+  cache)     SCOPE_DESC="캐싱" ;;
+  scraper)   SCOPE_DESC="크롤러" ;;
+  image)     SCOPE_DESC="이미지" ;;
+  pwa)       SCOPE_DESC="PWA" ;;
+  store)     SCOPE_DESC="상태관리" ;;
+  api)       SCOPE_DESC="API" ;;
+  config)    SCOPE_DESC="설정" ;;
+  deps)      SCOPE_DESC="의존성" ;;
+  cicd)      SCOPE_DESC="CI/CD" ;;
+  docs)      SCOPE_DESC="문서" ;;
+  test)      SCOPE_DESC="테스트" ;;
+  *)         SCOPE_DESC="프로젝트" ;;
+esac
+
+# 추천 메시지 3개 생성
+REC1="${TYPE1}(${PRIMARY_SCOPE}): ${FIRST_BASENAME} ${ACTION}"
+REC2="${TYPE1}(${PRIMARY_SCOPE}): ${SCOPE_DESC} 관련 기능 ${ACTION}"
+REC3="chore(${PRIMARY_SCOPE}): ${FILE_COUNT}개 파일 ${ACTION}"
+
+# ============================================================
+# COMMIT_CONVENTION.md에서 type/scope 목록 동적 추출
+# ============================================================
+if [ -f "$CONVENTION_FILE" ]; then
+  # Type 목록 추출: | `feat` | 형태의 줄
+  TYPE_LIST=$(grep -E "^\| \`[a-z]+\`" "$CONVENTION_FILE" \
+    | grep -E "feat|fix|refactor|style|design|docs|test|chore|init|db|perf|ci|deploy|revert" \
+    | while IFS='|' read -r _ type_cell desc_cell _; do
+        type_val=$(echo "$type_cell" | tr -d '`' | xargs)
+        desc_val=$(echo "$desc_cell" | xargs | cut -c1-30)
+        printf "#   %-10s %s\n" "$type_val" "$desc_val"
+      done)
+
+  # Scope 목록 추출: type 키워드가 없는 테이블 행
+  SCOPE_LIST=$(grep -E "^\| \`[a-z]+\`" "$CONVENTION_FILE" \
+    | grep -vE "feat|fix|refactor|style|design|docs|test|chore|init|db|perf|ci|deploy|revert" \
+    | while IFS='|' read -r _ scope_cell desc_cell _; do
+        scope_val=$(echo "$scope_cell" | tr -d '`' | xargs)
+        desc_val=$(echo "$desc_cell" | xargs | cut -c1-30)
+        printf "#   %-12s %s\n" "$scope_val" "$desc_val"
+      done)
+
+  CONVENTION_SOURCE="(COMMIT_CONVENTION.md 기반)"
+else
+  TYPE_LIST="#   feat fix refactor style design docs test chore init db perf ci deploy revert"
+  SCOPE_LIST="#   category style product purchase search ui layout auth prisma cache scraper image pwa store api config deps cicd"
+  CONVENTION_SOURCE="(⚠ COMMIT_CONVENTION.md 없음 — 하드코딩 목록)"
+fi
+
+# ============================================================
+# -m 옵션으로 메시지가 이미 전달된 경우 (Claude Code 등 자동 커밋)
+# → 컨벤션을 검증용 주석으로 삽입하지 않고 stderr에만 안내 출력
+# → commit-msg 훅이 최종 검증을 담당하므로 여기서는 참고 정보만 제공
+# ============================================================
+if [ "$COMMIT_SOURCE" = "message" ]; then
+  CURRENT_MSG=$(cat "$COMMIT_MSG_FILE")
+  # 현재 메시지가 컨벤션 패턴에 맞는지 간단히 확인
+  TYPES="feat|fix|refactor|style|design|docs|test|chore|init|db|perf|ci|deploy|revert"
+  SCOPES="category|style|product|purchase|search|ui|layout|auth|prisma|cache|scraper|image|pwa|store|api|config|deps|cicd"
+  FIRST_LINE=$(echo "$CURRENT_MSG" | head -n 1)
+
+  if ! echo "$FIRST_LINE" | grep -qE "^($TYPES)\(($SCOPES)\): .+"; then
+    # 패턴 불일치: stderr로 경고 출력 (커밋은 commit-msg 훅이 최종 결정)
+    echo "" >&2
+    echo "⚠ [aideals] 커밋 메시지가 컨벤션 패턴과 다를 수 있습니다." >&2
+    echo "  현재: $FIRST_LINE" >&2
+    echo "  형식: <type>(<scope>): <subject>" >&2
+    echo "  Type:  feat fix refactor style design docs test chore init db perf ci deploy revert" >&2
+    echo "  Scope: category style product purchase search" >&2
+    echo "         ui layout auth prisma cache scraper image pwa store api config deps cicd" >&2
+    echo "  참고:  COMMIT_CONVENTION.md $CONVENTION_SOURCE" >&2
+    echo "" >&2
+  fi
+  # -m 옵션 커밋에는 주석을 파일에 삽입하지 않음 (에디터가 열리지 않으므로 의미 없음)
+  exit 0
+fi
+
+# ============================================================
+# 에디터 커밋: 커밋 메시지 파일에 추천 + 컨벤션 주석 삽입
+# ============================================================
+{
+  echo ""
+  echo "# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "# 🎯 aideals 커밋 메시지 추천 (아래 중 하나를 복사하여 사용)"
+  echo "# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "#"
+  echo "#   1) $REC1"
+  echo "#   2) $REC2"
+  echo "#   3) $REC3"
+  echo "#"
+  echo "# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "# 📖 커밋 컨벤션 요약 $CONVENTION_SOURCE"
+  echo "# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "#"
+  echo "# 형식: <type>(<scope>): <subject>"
+  echo "#"
+  echo "# [Type]"
+  echo "$TYPE_LIST"
+  echo "#"
+  echo "# [Scope]"
+  echo "$SCOPE_LIST"
+  echo "#"
+  echo "# [Subject 규칙]"
+  echo "#   - 한글, 50자 이내, 마침표 없이, 명령형"
+  echo "#"
+  echo "# 스테이징된 파일 (${FILE_COUNT}개):"
+  echo "$STAGED_FILES" | while IFS= read -r f; do
+    echo "#   ✓ $f"
+  done
+  echo "# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+} >> "$COMMIT_MSG_FILE"
+
+exit 0
