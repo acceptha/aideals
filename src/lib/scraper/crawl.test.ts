@@ -41,8 +41,9 @@ vi.mock("@/lib/logger", () => ({
 // 본문이 "throw"이면 파서 내부 버그처럼 예외를 던진다.
 // siteA는 표기가 두 가지("가게a", "shop-a")이고 siteB는 별도 사이트다.
 const PARSER_CRASH_HTML = "throw";
-const fakeScraper = (platform: string) => ({
+const fakeScraper = (platform: string, allowedHosts: string[]) => ({
   platform,
+  allowedHosts,
   parseProductDetail: (html: string) => {
     if (html === PARSER_CRASH_HTML) throw new Error("파서 내부 오류");
     const match = /^(\d+)\|(in|out)$/.exec(html.trim());
@@ -51,15 +52,16 @@ const fakeScraper = (platform: string) => ({
   },
 });
 const scrapers: Record<string, ReturnType<typeof fakeScraper>> = {
-  "가게a": fakeScraper("siteA"),
-  "shop-a": fakeScraper("siteA"),
-  "가게b": fakeScraper("siteB"),
+  "가게a": fakeScraper("siteA", ["shop-a.test"]),
+  "shop-a": fakeScraper("siteA", ["shop-a.test"]),
+  "가게b": fakeScraper("siteB", ["shop-b.test"]),
 };
 vi.mock("./registry", () => ({
   getScraperByPlatform: (name: string) => scrapers[name.trim().toLowerCase()] ?? null,
   getSupportedPlatforms: () => Object.keys(scrapers),
 }));
 
+import { logger } from "@/lib/logger";
 import { crawlLink, crawlAll, fetchHtml } from "./crawl";
 
 // ── 테스트용 응답 본문 ──
@@ -216,6 +218,67 @@ describe("crawlLink", () => {
     expect(result.error).toContain("검색 페이지 URL");
     expect(fetchFn).not.toHaveBeenCalled();
     expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["다른 호스트", "https://evil.test/products/1"],
+    ["허용 호스트의 다른 서브도메인", "https://m.shop-a.test/products/1"],
+    ["허용 호스트로 끝나는 다른 도메인", "https://shop-a.test.evil.test/products/1"],
+    ["IP 리터럴", "https://127.0.0.1/products/1"],
+    ["클라우드 메타데이터 주소", "http://169.254.169.254/latest/meta-data/"],
+    ["IPv6 리터럴", "https://[::1]/products/1"],
+    ["http URL", "http://shop-a.test/products/1"],
+    ["기본 포트가 아닌 URL", "https://shop-a.test:8443/products/1"],
+    ["인증 정보가 붙은 URL", "https://user:pw@shop-a.test/products/1"],
+    ["해석할 수 없는 URL", "not a url"],
+  ])("%s는 fetch 없이 건너뛰고 에러 코드를 남기지 않는다", async (_label, url) => {
+    const fetchFn = vi.fn();
+
+    const result = await crawlLink(makeLink({ productUrl: url }), fetchFn);
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBeUndefined();
+    expect(result.error).toContain("요청할 수 없는 구매처 URL");
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it("허용되지 않은 호스트는 링크 id와 호스트만 warn으로 한 번 남기고, 경로·쿼리는 남기지 않는다", async () => {
+    const link = makeLink({ productUrl: "https://evil.test/secret-path?token=abc123" });
+
+    const result = await crawlLink(link, vi.fn());
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        data: expect.objectContaining({ linkId: "link-1", host: "evil.test" }),
+      }),
+    );
+    const logged = JSON.stringify(vi.mocked(logger.warn).mock.calls) + (result.error ?? "");
+    expect(logged).not.toContain("secret-path");
+    expect(logged).not.toContain("abc123");
+  });
+
+  it("호스트 대소문자만 다른 허용 호스트 URL은 요청한다", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
+
+    const result = await crawlLink(makeLink({ productUrl: "https://SHOP-A.test/products/1" }), fetchFn);
+
+    expect(result.success).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("다른 플랫폼의 허용 호스트는 이 플랫폼에서 요청하지 않는다", async () => {
+    const fetchFn = vi.fn();
+
+    const result = await crawlLink(
+      makeLink({ platformName: "가게A", productUrl: "https://shop-b.test/products/1" }),
+      fetchFn,
+    );
+
+    expect(result.success).toBe(false);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("fetch 실패 시 SCRAPER_TARGET_UNREACHABLE 에러 코드를 반환한다", async () => {
@@ -542,6 +605,56 @@ describe("crawlAll", () => {
     expect(fetchFn).toHaveBeenCalledWith("https://shop-a.test/products/2");
   });
 
+  it("허용되지 않은 호스트·IP·http 링크는 요청 없이 skipped로 세고, 몇 건이어도 플랫폼을 중단시키지 않는다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/products/1" }),
+      makeLink({ id: "bad-2", productUrl: "https://10.0.0.5/admin" }),
+      makeLink({ id: "bad-3", productUrl: "http://shop-a.test/products/3" }),
+      makeLink({ id: "bad-4", productUrl: "http://169.254.169.254/latest/meta-data/" }),
+      makeLink({ id: "link-5", productUrl: productUrl(5) }),
+      makeLink({ id: "link-6", productUrl: productUrl(6) }),
+    ]);
+    const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
+
+    const summary = await run(fetchFn);
+
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([productUrl(5), productUrl(6)]);
+    expect(summary).toMatchObject({ total: 6, success: 2, failed: 0, skipped: 4 });
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(4);
+  });
+
+  it("허용되지 않은 호스트로 건너뛴 링크는 연속 실패 횟수에 넣지 않는다", async () => {
+    // 실패 2건 사이에 거부 링크가 여러 건 있어도 임계치(3)에 도달하지 않아 마지막 링크까지 요청한다
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productUrl: productUrl(1) }),
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/1" }),
+      makeLink({ id: "bad-2", productUrl: "https://192.168.0.1/2" }),
+      makeLink({ id: "link-2", productUrl: productUrl(2) }),
+      makeLink({ id: "bad-3", productUrl: "http://shop-a.test/products/3" }),
+      makeLink({ id: "link-3", productUrl: productUrl(3) }),
+    ]);
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url === productUrl(3) ? Promise.resolve(DETAIL_HTML) : Promise.reject(new Error("HTTP 500")),
+    );
+
+    const summary = await run(fetchFn);
+
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(summary).toMatchObject({ success: 1, failed: 2, skipped: 3 });
+  });
+
+  it("허용되지 않은 호스트로 건너뛴 링크도 시도 시각을 기록해 큐 앞을 막지 않게 한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/products/1" }),
+      makeLink({ id: "link-2", productUrl: productUrl(2) }),
+    ]);
+
+    await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(attemptedIds().sort()).toEqual(["bad-1", "link-2"]);
+  });
+
   it("링크가 없으면 빈 요약을 반환한다", async () => {
     mockFindMany.mockResolvedValue([]);
 
@@ -655,6 +768,25 @@ const EXPECTED_FETCH_TIMEOUT_MS = 10_000;
 
 const mockGlobalFetch = vi.fn();
 
+/** crawl.ts의 MAX_BODY_BYTES와 같은 값 (2MB) */
+const EXPECTED_MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+/** Content-Length 없이 chunkBytes씩 chunks번 흘려보내는 응답. pulled에 실제로 내보낸 청크 수를 센다 */
+const streamedResponse = (chunkBytes: number, chunks: number, pulled: { count: number }) =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled.count >= chunks) {
+          controller.close();
+          return;
+        }
+        pulled.count += 1;
+        controller.enqueue(new Uint8Array(chunkBytes).fill(0x20));
+      },
+    }),
+    { status: 200 },
+  );
+
 /** 응답하지 않다가, 요청이 abort되면 실제 fetch처럼 AbortError로 거부되는 fetch */
 const hangingFetch = (_url: string, init?: RequestInit) =>
   new Promise<Response>((_resolve, reject) => {
@@ -688,6 +820,119 @@ describe("fetchHtml", () => {
       where: { id: "link-1" },
       data: expect.objectContaining({ price: 45000 }),
     });
+  });
+
+  it("리다이렉트를 자동으로 따라가지 않도록 요청한다", async () => {
+    mockGlobalFetch.mockResolvedValue(new Response(DETAIL_HTML, { status: 200 }));
+
+    await fetchHtml(productUrl(1));
+
+    expect(mockGlobalFetch).toHaveBeenCalledWith(
+      productUrl(1),
+      expect.objectContaining({ redirect: "manual" }),
+    );
+  });
+
+  it.each([
+    ["다른 호스트", "https://evil.test/steal"],
+    ["내부 IP", "http://169.254.169.254/latest/meta-data/"],
+    ["같은 호스트", "https://shop-a.test/products/999"],
+    ["상대 경로", "/products/999"],
+  ])("3xx 응답(%s로 이동)은 두 번째 요청 없이 실패로 처리한다", async (_label, location) => {
+    // 이동한 곳에 파싱 가능한 가격이 있어도 따라가지 않는다
+    mockGlobalFetch.mockImplementation(async (url: string) =>
+      url === productUrl(1)
+        ? new Response(null, { status: 302, headers: { location } })
+        : new Response(DETAIL_HTML, { status: 200 }),
+    );
+
+    const result = await crawlLink(makeLink({ productUrl: productUrl(1) }));
+
+    expect(mockGlobalFetch).toHaveBeenCalledTimes(1);
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
+    expect(result.error).toContain("HTTP 302");
+    expect(result.error).toContain("리다이렉트");
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it("Content-Length가 상한을 넘으면 본문을 읽지 않고 실패한다", async () => {
+    const pulled = { count: 0 };
+    const res = streamedResponse(1024, 10, pulled);
+    res.headers.set("content-length", String(EXPECTED_MAX_BODY_BYTES + 1));
+    mockGlobalFetch.mockResolvedValue(res);
+
+    const result = await crawlLink(makeLink());
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
+    expect(result.error).toContain("상한");
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it("Content-Length가 없어도 읽은 크기가 상한을 넘으면 읽기를 멈추고 실패한다", async () => {
+    const chunkBytes = 256 * 1024;
+    const totalChunks = 100; // 25MB — 끝까지 읽으면 안 된다
+    const pulled = { count: 0 };
+    mockGlobalFetch.mockResolvedValue(streamedResponse(chunkBytes, totalChunks, pulled));
+
+    await expect(fetchHtml(productUrl(1))).rejects.toThrow("상한");
+
+    // 상한(2MB = 8청크)을 넘긴 직후에 멈춘다 (스트림 내부 버퍼만큼의 여유는 허용)
+    expect(pulled.count).toBeLessThan(totalChunks / 2);
+  });
+
+  it("Content-Length가 실제보다 작게 와도 읽은 크기로 상한을 적용한다", async () => {
+    const pulled = { count: 0 };
+    const res = streamedResponse(256 * 1024, 100, pulled);
+    res.headers.set("content-length", "100");
+    mockGlobalFetch.mockResolvedValue(res);
+
+    await expect(fetchHtml(productUrl(1))).rejects.toThrow("상한");
+  });
+
+  it("상한 이하의 본문은 여러 청크로 나뉘어 와도 그대로 이어 붙여 반환한다", async () => {
+    // 한글 한 글자(3바이트)가 청크 경계에서 잘려도 깨지지 않아야 한다
+    const bytes = new TextEncoder().encode("가격 45000원");
+    const res = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 2));
+          controller.enqueue(bytes.slice(2));
+          controller.close();
+        },
+      }),
+      { status: 200 },
+    );
+    mockGlobalFetch.mockResolvedValue(res);
+
+    await expect(fetchHtml(productUrl(1))).resolves.toBe("가격 45000원");
+  });
+
+  it("본문을 읽는 도중 타임아웃이 되면 요청을 중단하고 실패로 처리한다", async () => {
+    vi.useFakeTimers();
+    // 헤더는 바로 오지만 본문이 끝나지 않는 응답. abort되면 실제 fetch처럼 본문 스트림이 에러로 끝난다
+    mockGlobalFetch.mockImplementation(
+      async (_url: string, init?: RequestInit) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              init?.signal?.addEventListener("abort", () =>
+                controller.error(new DOMException("This operation was aborted", "AbortError")),
+              );
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+
+    const pending = crawlLink(makeLink());
+    await vi.advanceTimersByTimeAsync(EXPECTED_FETCH_TIMEOUT_MS);
+    const result = await pending;
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
   });
 
   it.each([403, 429])("HTTP %i이면 차단으로 보고 실패하며 저장된 가격을 바꾸지 않는다", async (status) => {

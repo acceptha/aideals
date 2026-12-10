@@ -40,5 +40,8 @@ export const parseWconceptProductDetail = (
 /** W컨셉 크롤러 객체 */
 export const wconceptScraper: PlatformScraper = {
   platform: "wconcept",
+  // 실제 응답으로 검증한 상품 상세 호스트만 둔다 (fixture 출처: https://www.wconcept.co.kr/Product/<id>).
+  // m.·display.(검색) 등 다른 서브도메인은 검증하지 않았으므로 넣지 않는다.
+  allowedHosts: ["www.wconcept.co.kr"],
   parseProductDetail: parseWconceptProductDetail,
 };

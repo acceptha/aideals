@@ -7,7 +7,7 @@
  *
  * 흐름:
  *   배치 조회(lastAttemptedAt 오름차순) → 플랫폼별 그룹핑
- *   → productUrl로 HTML fetch → 파서로 가격/재고 추출 → PurchaseLink update
+ *   → productUrl이 그 플랫폼의 허용 호스트(https)인지 확인 → HTML fetch → 파서로 가격/재고 추출 → PurchaseLink update
  *   → 이번 실행에서 실제로 처리한 링크에만 시도 시각 기록
  *   → 크롤링에 성공한 상품의 representativePrice 동기화 (링크 변경 여부 무관)
  *   → 링크 또는 대표가격이 실제로 바뀐 상품의 캐시만 무효화
@@ -46,7 +46,7 @@ export interface CrawlSummary {
   total: number;
   success: number;
   failed: number;
-  /** 크롤링 대상이 아니거나(검색 URL), 시간 제한·플랫폼 연속 실패로 이번 실행에서 건너뛴 링크 수 */
+  /** 크롤링 대상이 아니거나(검색 URL·허용되지 않은 호스트), 시간 제한·플랫폼 연속 실패로 이번 실행에서 건너뛴 링크 수 */
   skipped: number;
   duration: number;
   results: CrawlLinkResult[];
@@ -85,6 +85,9 @@ export const PLATFORM_DELAY_MS = 1500;
 
 const FETCH_TIMEOUT_MS = 10_000;
 
+/** 응답 본문 상한 (바이트). 상품 상세 HTML은 이보다 훨씬 작다. 넘으면 읽기를 멈추고 실패로 처리한다 */
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -97,6 +100,38 @@ const platformKey = (platformName: string): string =>
 
 const toMessage = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
+
+/** URL의 호스트만 꺼낸다 (로그·에러 메시지용 — 경로·쿼리는 남기지 않는다). 파싱할 수 없으면 null */
+const hostOf = (url: string): string | null => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * productUrl이 서버에서 요청해도 되는 주소인지 확인한다. 요청할 수 없으면 사유를 반환한다.
+ *
+ * productUrl은 DB에 저장된 값이라, 구매처를 쓸 수 있는 사람이 platformName만 등록 플랫폼으로 두고
+ * 내부망·임의 호스트 주소를 넣으면 Cron이 그 주소로 서버 측 요청을 보내게 된다 (SSRF).
+ * https이고, 기본 포트이며, 호스트가 플랫폼의 allowedHosts와 정확히 일치할 때만 요청한다.
+ * IP 리터럴·다른 서브도메인·인증 정보가 붙은 URL은 모두 거부된다.
+ */
+const fetchTargetProblem = (productUrl: string, allowedHosts: string[]): string | null => {
+  let url: URL;
+  try {
+    url = new URL(productUrl);
+  } catch {
+    return "URL을 해석할 수 없음";
+  }
+
+  if (url.protocol !== "https:") return `https가 아닌 URL (${url.protocol}//${url.hostname})`;
+  if (url.username !== "" || url.password !== "") return `인증 정보가 포함된 URL (${url.hostname})`;
+  if (url.port !== "") return `기본 포트가 아닌 URL (${url.hostname}:${url.port})`;
+  if (!allowedHosts.includes(url.hostname)) return `허용되지 않은 호스트 (${url.hostname})`;
+  return null;
+};
 
 /** 실패/스킵 결과 생성 */
 const failure = (
@@ -140,8 +175,75 @@ const trackFailure = (
 };
 
 /**
+ * 요청 없이 건너뛸 링크면 스킵 결과를 반환한다 (요청할 링크면 null).
+ * 건너뛴 링크는 errorCode가 없어 skipped로 집계되고, 플랫폼 연속 실패 횟수에도 들어가지 않는다.
+ */
+const skipWithoutRequest = (link: LinkRow): CrawlLinkResult | null => {
+  // 검색 페이지는 첫 상품 가격으로 덮어쓸 위험이 있어 크롤링하지 않는다
+  if (isSearchPageUrl(link.productUrl)) {
+    return failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`);
+  }
+
+  const scraper = getScraperByPlatform(link.platformName);
+  if (!scraper) {
+    return failure(link, `지원하지 않는 플랫폼: ${link.platformName}`);
+  }
+
+  const problem = fetchTargetProblem(link.productUrl, scraper.allowedHosts);
+  if (problem) {
+    logger.warn("요청할 수 없는 구매처 URL — 크롤링하지 않고 건너뜀", {
+      context: "scraper:crawl",
+      data: { linkId: link.id, platform: link.platformName, host: hostOf(link.productUrl), reason: problem },
+    });
+    return failure(link, `요청할 수 없는 구매처 URL: ${problem}`);
+  }
+
+  return null;
+};
+
+/**
+ * 본문을 상한(MAX_BODY_BYTES)까지만 읽어 문자열로 반환한다.
+ * Content-Length는 서버가 보낸 값일 뿐이라(없거나 틀릴 수 있다) 실제로 읽은 바이트도 함께 센다.
+ */
+const readBodyWithLimit = async (res: Response): Promise<string> => {
+  const tooLarge = (): Error =>
+    new Error(`응답 본문이 상한(${MAX_BODY_BYTES}바이트)을 넘음`);
+
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    await res.body?.cancel();
+    throw tooLarge();
+  }
+  if (!res.body) return "";
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    received += value.byteLength;
+    if (received > MAX_BODY_BYTES) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+
+  return text + decoder.decode();
+};
+
+/**
  * URL에서 HTML을 가져온다.
  * 테스트에서 교체할 수 있도록 별도 함수로 분리.
+ *
+ * - 리다이렉트는 따라가지 않는다. 허용 호스트 검사는 요청 전 URL에만 적용되므로, 자동으로 따라가면
+ *   응답 한 번으로 다른 호스트·내부망에 요청하게 된다. 등록 플랫폼의 상품 상세는 리다이렉트 없이 200으로 응답한다.
+ * - 본문은 MAX_BODY_BYTES까지만 읽는다.
+ * - 타임아웃은 헤더와 본문 읽기 전체에 적용된다.
  */
 export const fetchHtml: FetchHtml = async (url) => {
   const controller = new AbortController();
@@ -150,6 +252,7 @@ export const fetchHtml: FetchHtml = async (url) => {
   try {
     const res = await fetch(url, {
       signal: controller.signal,
+      redirect: "manual",
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -158,6 +261,11 @@ export const fetchHtml: FetchHtml = async (url) => {
       },
     });
 
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      const target = hostOf(res.headers.get("location") ?? "") ?? "같은 호스트 또는 알 수 없음";
+      await res.body?.cancel();
+      throw new Error(`HTTP ${res.status} — 리다이렉트는 따라가지 않음 (대상 호스트: ${target})`);
+    }
     if (res.status === 403 || res.status === 429) {
       throw new Error(`HTTP ${res.status} — 사이트가 자동 요청을 차단함`);
     }
@@ -165,7 +273,7 @@ export const fetchHtml: FetchHtml = async (url) => {
       throw new Error(`HTTP ${res.status} ${res.statusText}`);
     }
 
-    return await res.text();
+    return await readBodyWithLimit(res);
   } finally {
     clearTimeout(timeoutId);
   }
@@ -173,7 +281,7 @@ export const fetchHtml: FetchHtml = async (url) => {
 
 /**
  * PurchaseLink 단건 크롤링.
- * 플랫폼 파서가 없거나 fetch/파싱 실패 시 에러를 기록하고 건너뛴다.
+ * 플랫폼 파서가 없거나 URL이 요청 대상이 아니면 요청 없이 건너뛰고, fetch/파싱 실패 시 에러를 기록한다.
  *
  * @param failureCounter - 플랫폼별 연속 실패 카운터. 미전달 시 매번 새 Map을 생성하여
  *   단독 호출 시 이전 실행의 잔존 상태가 남지 않도록 한다.
@@ -183,10 +291,9 @@ export const crawlLink = async (
   fetchFn: FetchHtml = fetchHtml,
   failureCounter: FailureCounter = new Map(),
 ): Promise<CrawlLinkResult> => {
-  // 검색 페이지는 첫 상품 가격으로 덮어쓸 위험이 있어 크롤링하지 않는다 (실패 카운트에도 미포함)
-  if (isSearchPageUrl(link.productUrl)) {
-    return failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`);
-  }
+  // 검색 페이지·미지원 플랫폼·허용되지 않은 호스트는 요청하지 않는다 (실패 카운트에도 미포함)
+  const skipped = skipWithoutRequest(link);
+  if (skipped) return skipped;
 
   const scraper = getScraperByPlatform(link.platformName);
   if (!scraper) {
@@ -366,15 +473,16 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
   // 같은 시각을 받아, 다음 실행에서 id 순으로 다시 앞쪽 링크만 돌고 뒤쪽은 영영 차례가 오지 않는다.
   const handledIds = new Set<string>();
 
-  // 플랫폼별 그룹핑 (검색 페이지 URL은 요청 없이 스킵)
+  // 플랫폼별 그룹핑 (검색 페이지 URL·허용되지 않은 호스트는 요청 없이 스킵)
   const skippedResults: CrawlLinkResult[] = [];
   const platformGroups = new Map<string, LinkRow[]>();
 
   for (const link of links) {
-    if (isSearchPageUrl(link.productUrl)) {
+    const skipped = skipWithoutRequest(link);
+    if (skipped) {
       // 다음에도 크롤링하지 않을 링크다. 시도한 것으로 남겨 큐 앞을 막지 않게 한다
       handledIds.add(link.id);
-      skippedResults.push(failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`));
+      skippedResults.push(skipped);
       continue;
     }
     const key = platformKey(link.platformName);
