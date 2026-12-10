@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { Pagination } from "@/components/Pagination.client";
+import { requireAdminPage } from "@/lib/admin/requireAdminPage";
 import { ADMIN_PAGE_SIZE, getAdminCategories, getAdminStyles } from "@/lib/data/admin";
 import { buildPageHref, getTotalPages, parsePageParam } from "@/utils/pagination";
 import { firstParam, type PageSearchParams } from "@/utils/searchParams";
@@ -11,6 +12,7 @@ interface AdminStylesPageProps {
 }
 
 export default async function AdminStylesPage({ searchParams }: AdminStylesPageProps) {
+  await requireAdminPage();
   const params = await searchParams;
   const page = parsePageParam(firstParam(params.page));
   const [styles, categories] = await Promise.all([

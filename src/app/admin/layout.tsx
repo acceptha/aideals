@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
+import { requireAdminPage } from "@/lib/admin/requireAdminPage";
 
 export const metadata: Metadata = {
   title: "관리자 — aideals",
@@ -20,10 +19,8 @@ export default async function AdminLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const session = await auth();
-
-  if (!session) redirect("/login");
-  if (session.user.role !== "admin") redirect("/");
+  // 레이아웃은 탐색마다 다시 렌더링되지 않으므로 각 page.tsx도 같은 헬퍼를 호출한다
+  await requireAdminPage();
 
   return (
     <div className="flex min-h-[calc(100vh-3.5rem)]">

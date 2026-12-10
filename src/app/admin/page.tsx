@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { requireAdminPage } from "@/lib/admin/requireAdminPage";
 import { getDashboardStats } from "@/lib/data/admin";
 
 export default async function AdminDashboardPage() {
+  await requireAdminPage();
   const stats = await getDashboardStats();
 
   const cards = [

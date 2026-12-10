@@ -3,8 +3,9 @@ import { Prisma } from "@prisma/client";
 
 // ── auth mock ──
 let mockSession: unknown = { user: { id: "u1", role: "admin" } };
+let mockAuthError: Error | null = null;
 vi.mock("@/lib/auth", () => ({
-  auth: () => Promise.resolve(mockSession),
+  auth: () => (mockAuthError ? Promise.reject(mockAuthError) : Promise.resolve(mockSession)),
 }));
 
 // ── logger mock ──
@@ -35,6 +36,7 @@ describe("runAdminAction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession = { user: { id: "u1", role: "admin" } };
+    mockAuthError = null;
   });
 
   it("admin이 아니면 fn을 실행하지 않고 거부한다", async () => {
@@ -54,6 +56,31 @@ describe("runAdminAction", () => {
     const result = await runAdminAction("test", vi.fn());
 
     expect(result.success).toBe(false);
+  });
+
+  it("user가 없는 세션 객체는 권한 에러로 거부하고 fn을 실행하지 않는다", async () => {
+    mockSession = { expires: "2099-01-01T00:00:00.000Z" };
+    const fn = vi.fn();
+
+    await expect(runAdminAction("test", fn)).resolves.toEqual({
+      success: false,
+      error: "권한이 없습니다",
+    });
+    expect(fn).not.toHaveBeenCalled();
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it("세션 조회가 실패하면 로그를 남기고 내부 메시지 없이 일반 실패를 반환한다", async () => {
+    mockAuthError = new Error("Can't reach database server at 10.0.0.1:5432");
+    const fn = vi.fn();
+
+    const result = await runAdminAction("test", fn);
+
+    expect(result.success).toBe(false);
+    expect(result.error).not.toContain("10.0.0.1");
+    expect(result.error).not.toBe("권한이 없습니다");
+    expect(fn).not.toHaveBeenCalled();
+    expect(mockError).toHaveBeenCalledOnce();
   });
 
   it("성공하면 success: true를 반환한다", async () => {

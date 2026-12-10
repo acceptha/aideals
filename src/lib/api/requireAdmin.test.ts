@@ -23,12 +23,14 @@ describe("requireAdmin", () => {
     });
   });
 
-  it("user가 없는 세션 객체는 통과시키지 않는다", async () => {
-    // 현재 구현은 session.user.role 접근에서 TypeError가 난다 (AppError가 아니므로 라우트에서는 500).
-    // 어떤 형태로든 거부되는 것만 고정한다.
+  it("user가 없는 세션 객체는 AUTH_REQUIRED(401)로 거부한다", async () => {
     mockSession = { expires: "2099-01-01T00:00:00.000Z" };
 
-    await expect(requireAdmin()).rejects.toThrow();
+    await expect(requireAdmin()).rejects.toMatchObject({
+      name: "AppError",
+      code: "AUTH_REQUIRED",
+      statusCode: 401,
+    });
   });
 
   it("role이 user면 AUTH_FORBIDDEN(403)을 던진다", async () => {

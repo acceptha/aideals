@@ -318,16 +318,17 @@ ParamRule 인터페이스: `{ type, required?, default?, enum?, min?, max?, inte
 
 #### 6.2 Request Body 검증 (POST/PUT/PATCH)
 
-공용 Body 파서는 없다. 현재 쓰기 경로는 두 종류다:
+현재 쓰기 경로는 두 종류다:
 
 - **관리자 Server Actions** (`src/app/admin/actions.ts`): 반드시 `runAdminAction`으로 감싸고, FormData는 `src/lib/admin/actionUtils.ts`의 리더(`requiredText`, `numberField`, `requiredUrl`, `oneOf` 등)로 읽는다. `formData.get(...) as string`이나 `Number(x) || undefined` 같은 직접 변환은 쓰지 않는다 (0을 입력 못 하고, 잘못된 값이 조용히 무시된다).
-- **관리자 API Route** (`/api/admin/*`): 라우트 안에서 필드를 검증하고 `ValidationError`를 throw한다. JSON Body를 받는 라우트가 더 늘어나면 `src/lib/api/parseBody.ts`로 추출한다.
+- **관리자 API Route** (`/api/admin/*`): JSON Body는 공용 파서 `src/lib/api/parseBody.ts`의 `parseJsonBody`와 리더(`requiredString`, `optionalString`, `requiredHttpUrl`, `stringArray`, `oneOf` 등)로 읽는다. `(await req.json()) as T`처럼 단언해서 쓰지 않는다 (타입이 다른 값이 500이 된다). multipart 등 그 외 입력은 라우트 안에서 검증하고 `ValidationError`를 throw한다.
 
 외부에 링크로 노출되는 URL(상품 URL, 이미지 URL)은 `isHttpUrl`로 http(s)만 허용한다.
 
 #### 6.3 관리자 인증
 
 - 관리자 API Route는 `requireAdmin()`(`src/lib/api/requireAdmin.ts`)을 호출한다. 비로그인 401, 일반 사용자 403.
+- 관리자 페이지(`src/app/admin/**/page.tsx`)와 레이아웃은 맨 위에서 `requireAdminPage()`(`src/lib/admin/requireAdminPage.ts`)를 호출한다. 비로그인은 `/login`, 일반 사용자는 `/`로 보낸다. 레이아웃 검사만 믿지 않는다 (레이아웃은 탐색마다 다시 실행되지 않는다).
 - Cron·운영 스크립트용 Bearer 토큰은 `hasValidCronSecret(req)`(`src/lib/api/cronAuth.ts`)로 검증한다.
 
 ---
