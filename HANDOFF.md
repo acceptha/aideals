@@ -19,6 +19,7 @@
 | 관리자 | 목록 3종 페이지네이션(50건). 구매처 추가·수정·삭제 시 대표가격 자동 재계산. Server Action을 `runAdminAction` + FormData 리더로 재작성. 0 입력 가능, 숫자·URL·허용값 검증, DB 에러 구분 |
 | UI | FilterBar가 URL 쿼리를 기준으로 동작 (스토어·zustand 제거). 최저가 배지는 재고 있는 링크만 대상 |
 | 중복 제거 | `src/lib/domain.ts`(허용값·라벨), `src/utils/format.ts`, `src/utils/season.ts`, `requireAdmin`, `hasValidCronSecret` |
+| 보안·SEO | 기본 보안 헤더(X-Frame-Options 등) 추가. 스타일·상품 상세에 페이지별 제목·OG 이미지(`generateMetadata`). 에러 화면은 고정 문구만 표시 |
 | 자동화 | `npm test`·`npm run typecheck` 스크립트, GitHub Actions CI, 훅을 `.githooks/`로 버전 관리 (`npm run hooks:install`) |
 
 ---
