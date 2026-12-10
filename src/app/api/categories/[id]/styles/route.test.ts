@@ -84,6 +84,30 @@ describe("GET /api/categories/:id/styles", () => {
     expect(body.code).toBe("CATEGORY_NOT_FOUND");
   });
 
+  it("존재하지 않는 카테고리면 스타일 조회 결과와 무관하게 404를 반환한다", async () => {
+    mockGetCategoryById.mockResolvedValue(null);
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
+
+    const req = new NextRequest("http://localhost:3000/api/categories/invalid/styles");
+    const res = await GET(req, createCtx("invalid"));
+    const body = await res.json();
+
+    expect(res.status).toBe(404);
+    expect(body.code).toBe("CATEGORY_NOT_FOUND");
+  });
+
+  it("존재하지 않는 카테고리면 쿼리 값이 잘못되어도 404가 우선한다", async () => {
+    mockGetCategoryById.mockResolvedValue(null);
+
+    const req = new NextRequest("http://localhost:3000/api/categories/invalid/styles?gender=invalid");
+    const res = await GET(req, createCtx("invalid"));
+    const body = await res.json();
+
+    expect(res.status).toBe(404);
+    expect(body.code).toBe("CATEGORY_NOT_FOUND");
+    expect(mockGetStylesPage).not.toHaveBeenCalled();
+  });
+
   it("gender 필터를 적용할 수 있다", async () => {
     mockGetCategoryById.mockResolvedValue({ id: "seed-cat-outer", name: "아우터" });
     mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });

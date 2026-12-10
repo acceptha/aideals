@@ -53,12 +53,15 @@ export default async function StyleDetailPage({ params, searchParams }: StyleDet
   const sort = query.sort && isProductSort(query.sort) ? query.sort : DEFAULT_PRODUCT_SORT;
   const priceRange = query.priceRange ?? null;
 
-  const style = await loadStyle(id);
+  // 스타일과 상품 목록은 동시에 조회한다. 없는 스타일이면 상품 조회는 빈 배열을 돌려주므로 404 판정은 그대로다
+  const [style, products] = await Promise.all([
+    loadStyle(id),
+    getStyleProducts(id, { ...parsePriceRange(priceRange), sort }),
+  ]);
   if (!style) {
     notFound();
   }
 
-  const products = await getStyleProducts(id, { ...parsePriceRange(priceRange), sort });
   const prices = products.map((product) => product.representativePrice);
 
   return (
