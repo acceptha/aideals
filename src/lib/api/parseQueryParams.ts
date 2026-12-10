@@ -13,18 +13,31 @@ export interface ParamRule {
   enum?: string[];
   min?: number;
   max?: number;
+  /** 정수만 허용 (page·limit처럼 DB의 skip/take로 가는 number 파라미터용) */
+  integer?: boolean;
   /** 문자열 최대 길이 (검색어처럼 자유 입력을 받는 파라미터용) */
   maxLength?: number;
 }
 
 export type ParamRules = Record<string, ParamRule>;
 
+/**
+ * page 상한. limit 최대 100과 곱해도 OFFSET이 100만 미만이라 DB 정수 범위를 넘지 않는다.
+ * 실제 데이터 규모(수천 건)보다 충분히 크다.
+ */
+export const MAX_PAGE = 10_000;
+
+const numberErrorCode = (key: string): ErrorCode =>
+  key === "page" || key === "limit" ? "INVALID_PAGINATION" : "INVALID_FILTER_VALUE";
+
 export const parseQueryParams = <T>(req: NextRequest, rules: ParamRules): T => {
   const searchParams = req.nextUrl.searchParams;
   const result: Record<string, unknown> = {};
 
   for (const [key, rule] of Object.entries(rules)) {
-    const raw = searchParams.get(key);
+    const value = searchParams.get(key);
+    // 숫자 파라미터의 빈 값(`page=`)은 0이 아니라 "보내지 않음"으로 본다
+    const raw = rule.type === "number" && value?.trim() === "" ? null : value;
 
     if (raw === null) {
       if (rule.required) {
@@ -41,19 +54,24 @@ export const parseQueryParams = <T>(req: NextRequest, rules: ParamRules): T => {
     }
 
     if (rule.type === "number") {
+      const code = numberErrorCode(key);
       const num = Number(raw);
-      if (isNaN(num)) {
+      // NaN뿐 아니라 Infinity도 숫자가 아닌 값으로 거부한다 (DB 쿼리까지 가면 500이 된다)
+      if (!Number.isFinite(num)) {
         throw new ValidationError(
           `'${key}'는 숫자여야 합니다`,
           "INVALID_PAGINATION",
           { field: key, received: raw },
         );
       }
+      if (rule.integer && !Number.isInteger(num)) {
+        throw new ValidationError(
+          `'${key}'는 정수여야 합니다`,
+          code,
+          { field: key, received: num },
+        );
+      }
       if (rule.min !== undefined && num < rule.min) {
-        const code: ErrorCode =
-          key === "page" || key === "limit"
-            ? "INVALID_PAGINATION"
-            : "INVALID_FILTER_VALUE";
         throw new ValidationError(
           `'${key}'는 최솟값 ${rule.min} 이상이어야 합니다`,
           code,
@@ -61,10 +79,6 @@ export const parseQueryParams = <T>(req: NextRequest, rules: ParamRules): T => {
         );
       }
       if (rule.max !== undefined && num > rule.max) {
-        const code: ErrorCode =
-          key === "page" || key === "limit"
-            ? "INVALID_PAGINATION"
-            : "INVALID_FILTER_VALUE";
         throw new ValidationError(
           `'${key}'는 최댓값 ${rule.max} 이하여야 합니다`,
           code,

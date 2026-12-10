@@ -1,7 +1,7 @@
 // src/lib/api/parseQueryParams.test.ts
 import { describe, it, expect } from "vitest";
 import { NextRequest } from "next/server";
-import { parseQueryParams } from "./parseQueryParams";
+import { MAX_PAGE, parseQueryParams } from "./parseQueryParams";
 import { ValidationError } from "./errors";
 import type { ParamRules } from "./parseQueryParams";
 
@@ -137,6 +137,86 @@ describe("parseQueryParams", () => {
         rules,
       );
       expect(result.page).toBe(50);
+    });
+
+    it("integer 규칙이 있으면 소수를 INVALID_PAGINATION으로 거부한다", () => {
+      const rules: ParamRules = {
+        page: { type: "number", min: 1, integer: true },
+        limit: { type: "number", min: 1, max: 100, integer: true },
+      };
+
+      expect(() => parseQueryParams(createRequest({ limit: "1.5" }), rules)).toThrow(
+        expect.objectContaining({ code: "INVALID_PAGINATION" }),
+      );
+      expect(() => parseQueryParams(createRequest({ page: "1.3" }), rules)).toThrow(
+        expect.objectContaining({ code: "INVALID_PAGINATION" }),
+      );
+    });
+
+    it("integer 규칙이 없으면 소수를 그대로 받는다", () => {
+      const rules: ParamRules = { price: { type: "number", min: 0 } };
+
+      expect(
+        parseQueryParams<{ price: number }>(createRequest({ price: "1.5" }), rules).price,
+      ).toBe(1.5);
+    });
+
+    it("pagination이 아닌 필드의 소수는 INVALID_FILTER_VALUE로 거부한다", () => {
+      const rules: ParamRules = { perPage: { type: "number", integer: true } };
+
+      expect(() => parseQueryParams(createRequest({ perPage: "2.5" }), rules)).toThrow(
+        expect.objectContaining({ code: "INVALID_FILTER_VALUE" }),
+      );
+    });
+
+    it("Infinity는 max 규칙이 없어도 숫자가 아닌 값으로 거부한다", () => {
+      const rules: ParamRules = { page: { type: "number", min: 1 } };
+
+      for (const value of ["Infinity", "-Infinity"]) {
+        expect(() => parseQueryParams(createRequest({ page: value }), rules)).toThrow(
+          expect.objectContaining({ code: "INVALID_PAGINATION" }),
+        );
+      }
+    });
+
+    it("1e30처럼 max를 넘는 page는 INVALID_PAGINATION으로 거부한다", () => {
+      const rules: ParamRules = {
+        page: { type: "number", min: 1, max: MAX_PAGE, integer: true },
+      };
+
+      for (const value of ["1e30", String(MAX_PAGE + 1)]) {
+        expect(() => parseQueryParams(createRequest({ page: value }), rules)).toThrow(
+          expect.objectContaining({
+            code: "INVALID_PAGINATION",
+            details: expect.objectContaining({ field: "page", max: MAX_PAGE }),
+          }),
+        );
+      }
+      expect(
+        parseQueryParams<{ page: number }>(createRequest({ page: String(MAX_PAGE) }), rules).page,
+      ).toBe(MAX_PAGE);
+    });
+
+    it("빈 값은 보내지 않은 것으로 보고 default를 사용한다", () => {
+      const rules: ParamRules = {
+        page: { type: "number", default: 1, min: 1, integer: true },
+        limit: { type: "number", min: 1, integer: true },
+      };
+
+      const result = parseQueryParams<{ page: number; limit?: number }>(
+        createRequest({ page: "", limit: "  " }),
+        rules,
+      );
+      expect(result.page).toBe(1);
+      expect(result.limit).toBeUndefined();
+    });
+
+    it("required인 number가 빈 값이면 MISSING_REQUIRED_FIELD를 던진다", () => {
+      const rules: ParamRules = { page: { type: "number", required: true, min: 1 } };
+
+      expect(() => parseQueryParams(createRequest({ page: "" }), rules)).toThrow(
+        expect.objectContaining({ code: "MISSING_REQUIRED_FIELD" }),
+      );
     });
   });
 
