@@ -13,6 +13,22 @@ const createRequest = (params: Record<string, string> = {}) => {
   return new NextRequest(url);
 };
 
+describe("parseQueryParams — maxLength", () => {
+  it("문자열이 최대 길이를 넘으면 INVALID_FILTER_VALUE를 던진다", () => {
+    const req = new NextRequest(`http://localhost:3000/api/search?q=${"a".repeat(51)}`);
+
+    expect(() => parseQueryParams(req, { q: { type: "string", maxLength: 50 } })).toThrow(
+      expect.objectContaining({ code: "INVALID_FILTER_VALUE" }),
+    );
+  });
+
+  it("최대 길이 이하면 통과한다", () => {
+    const req = new NextRequest(`http://localhost:3000/api/search?q=${"a".repeat(50)}`);
+
+    expect(parseQueryParams<{ q: string }>(req, { q: { type: "string", maxLength: 50 } }).q).toHaveLength(50);
+  });
+});
+
 describe("parseQueryParams", () => {
   describe("필수 파라미터", () => {
     it("required 파라미터가 누락되면 ValidationError를 throw한다", () => {

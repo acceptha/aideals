@@ -13,6 +13,8 @@ export interface ParamRule {
   enum?: string[];
   min?: number;
   max?: number;
+  /** 문자열 최대 길이 (검색어처럼 자유 입력을 받는 파라미터용) */
+  maxLength?: number;
 }
 
 export type ParamRules = Record<string, ParamRule>;
@@ -86,6 +88,13 @@ export const parseQueryParams = <T>(req: NextRequest, rules: ParamRules): T => {
         `'${key}'의 값 '${raw}'은(는) 허용되지 않습니다`,
         code,
         { field: key, allowed: rule.enum, received: raw },
+      );
+    }
+    if (rule.maxLength !== undefined && raw.length > rule.maxLength) {
+      throw new ValidationError(
+        `'${key}'는 ${rule.maxLength}자 이하여야 합니다`,
+        "INVALID_FILTER_VALUE",
+        { field: key, maxLength: rule.maxLength, received: raw.length },
       );
     }
     result[key] = raw;

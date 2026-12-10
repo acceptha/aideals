@@ -41,6 +41,24 @@ describe("GET /api/search", () => {
     expect(body.data.products).toHaveLength(1);
   });
 
+  it("공백만 있는 검색어는 400을 반환하고 검색하지 않는다", async () => {
+    const req = new NextRequest("http://localhost:3000/api/search?q=%20%20");
+    const res = await GET(req, mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("MISSING_REQUIRED_FIELD");
+    expect(mockSearchAll).not.toHaveBeenCalled();
+  });
+
+  it("50자를 넘는 검색어는 400을 반환한다", async () => {
+    const req = new NextRequest(`http://localhost:3000/api/search?q=${"a".repeat(51)}`);
+    const res = await GET(req, mockCtx);
+
+    expect(res.status).toBe(400);
+    expect(mockSearchAll).not.toHaveBeenCalled();
+  });
+
   it("q 파라미터가 없으면 400을 반환한다", async () => {
     const req = new NextRequest("http://localhost:3000/api/search");
     const res = await GET(req, mockCtx);
