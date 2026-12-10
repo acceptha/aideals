@@ -74,16 +74,12 @@ export const invalidateProduct = (productId: string, styleId: string): Promise<v
     CACHE_PATTERNS.search,
   ]);
 
-/** 구매처가 바뀐 상품의 대표가격을 다시 계산하고 관련 캐시를 무효화한다 */
-export const refreshProductPricing = async (productId: string): Promise<void> => {
-  const styleId = await syncRepresentativePrice(productId);
-  await invalidateProduct(productId, styleId);
-};
-
 /**
  * 여러 상품의 대표가격을 한꺼번에 다시 계산한다 (크롤러용).
  * 한 상품의 실패가 나머지를 막지 않도록 개별 처리하고, 실패 목록을 반환한다.
  * 스타일별 유사 상품 목록은 스타일당 한 번, 검색은 전체에서 한 번만 무효화한다.
+ * (관리자 구매처 CUD는 구매처 쓰기와 대표가격 갱신을 한 트랜잭션으로 묶어야 하므로
+ *  admin.ts에서 직접 처리하고, 커밋 후 invalidateProduct를 호출한다)
  */
 export const refreshProductsPricing = async (
   productIds: Iterable<string>,

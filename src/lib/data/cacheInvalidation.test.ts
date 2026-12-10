@@ -17,7 +17,6 @@ import {
   invalidateProduct,
   invalidateSearch,
   invalidateStyle,
-  refreshProductPricing,
   refreshProductsPricing,
 } from "./cacheInvalidation";
 
@@ -76,28 +75,6 @@ describe("invalidateProduct", () => {
       "search:*",
       "style:style-1:products*",
     ]);
-  });
-});
-
-describe("refreshProductPricing", () => {
-  it("대표가격을 다시 계산한 뒤 반환된 스타일 기준으로 상품 캐시를 무효화한다", async () => {
-    mockSyncRepresentativePrice.mockResolvedValue("style-9");
-
-    await refreshProductPricing("prod-1");
-
-    expect(mockSyncRepresentativePrice).toHaveBeenCalledWith("prod-1");
-    expect(invalidatedPatterns()).toEqual([
-      "product:prod-1*",
-      "search:*",
-      "style:style-9:products*",
-    ]);
-  });
-
-  it("대표가격 갱신이 실패하면 에러를 전파하고 캐시는 건드리지 않는다", async () => {
-    mockSyncRepresentativePrice.mockRejectedValue(new Error("DB 오류"));
-
-    await expect(refreshProductPricing("prod-1")).rejects.toThrow("DB 오류");
-    expect(mockInvalidateCache).not.toHaveBeenCalled();
   });
 });
 

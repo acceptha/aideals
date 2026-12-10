@@ -1,8 +1,14 @@
 // src/lib/data/products.ts — 상품 데이터 접근 레이어
 
+import type { Prisma } from "@prisma/client";
 import { withCache, buildCacheKey, CACHE_TTL } from "@/lib/cache";
 import { prisma } from "@/lib/prisma";
 import type { PurchaseLink } from "@/types";
+
+/** syncRepresentativePrice의 RETURNING 결과 행 */
+interface SyncedProductRow {
+  styleId: string;
+}
 
 /** 가격 데이터 스테일 판정 기준 (6시간) */
 const STALE_THRESHOLD_MS = 6 * 60 * 60 * 1000;
@@ -91,19 +97,45 @@ export const getProductLinks = async (
  * 재고 있는 링크가 없으면 0 (목록·검색에서 제외됨).
  * 구매처가 바뀌는 모든 경로(크롤러, 관리자 CUD)에서 호출해 대표가격의 기준을 하나로 유지한다.
  *
+ * 상품 행을 먼저 잠근 뒤 최저가 조회와 갱신을 한 문장으로 처리한다.
+ * READ COMMITTED에서는 문장의 스냅샷이 시작 시점에 고정되므로, 잠금 없이 UPDATE만 실행하면
+ * 행 잠금을 기다린 뒤에도 다른 쓰기(크롤러·관리자)가 커밋하기 전의 최저가를 기록할 수 있다.
+ * 잠금을 얻은 다음 문장에서 계산하면 같은 상품에 대한 동기화가 직렬화되어 마지막 동기화가
+ * 항상 커밋된 구매처 전체를 본다.
+ * 테이블·컬럼명은 prisma/schema.prisma의 @@map/@map과 맞춘다.
+ *
+ * @param client - 구매처 쓰기와 같은 트랜잭션에서 실행하려면 트랜잭션 클라이언트를 넘긴다.
+ *                 생략하면 자체 트랜잭션을 연다
  * @returns 상품이 속한 스타일 id (캐시 무효화용)
+ * @throws 상품이 없으면 에러 (트랜잭션 안이라면 함께 롤백된다)
  */
-export const syncRepresentativePrice = async (productId: string): Promise<string> => {
-  const cheapest = await prisma.purchaseLink.findFirst({
-    where: { productId, inStock: true },
-    select: { price: true },
-    orderBy: { price: "asc" },
-  });
+export const syncRepresentativePrice = async (
+  productId: string,
+  client?: Prisma.TransactionClient,
+): Promise<string> => {
+  if (!client) {
+    return prisma.$transaction((tx) => syncRepresentativePrice(productId, tx));
+  }
 
-  const product = await prisma.similarProduct.update({
-    where: { id: productId },
-    data: { representativePrice: cheapest?.price ?? 0 },
-    select: { styleId: true },
-  });
+  await client.$queryRaw`
+    SELECT "id" FROM "similar_products" WHERE "id" = ${productId} FOR UPDATE
+  `;
+
+  const rows = await client.$queryRaw<SyncedProductRow[]>`
+    UPDATE "similar_products"
+    SET "representative_price" = COALESCE(
+      (
+        SELECT MIN("price")
+        FROM "purchase_links"
+        WHERE "product_id" = ${productId} AND "in_stock"
+      ),
+      0
+    )
+    WHERE "id" = ${productId}
+    RETURNING "style_id" AS "styleId"
+  `;
+
+  const product = rows[0];
+  if (!product) throw new Error(`대표가격을 갱신할 상품을 찾을 수 없습니다: ${productId}`);
   return product.styleId;
 };
