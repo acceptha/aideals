@@ -5,11 +5,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const mockCount = vi.fn();
 const mockFindMany = vi.fn();
 const mockQueryRaw = vi.fn();
+const mockProductFindMany = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     celebStyle: {
       count: (...args: unknown[]) => mockCount(...args),
       findMany: (...args: unknown[]) => mockFindMany(...args),
+    },
+    similarProduct: {
+      findMany: (...args: unknown[]) => mockProductFindMany(...args),
     },
     $queryRaw: (...args: unknown[]) => mockQueryRaw(...args),
   },
@@ -32,7 +36,7 @@ vi.mock("@/lib/cache", () => ({
       .join("&")}`,
 }));
 
-import { getStylesPage } from "./styles";
+import { getStyleProducts, getStylesPage } from "./styles";
 
 interface SqlFragment {
   values: unknown[];
@@ -243,5 +247,84 @@ describe("getStylesPage", () => {
         expect.objectContaining({ orderBy: [{ celebName: "asc" }, { id: "asc" }] }),
       );
     });
+  });
+});
+
+describe("getStyleProducts 가격대 필터", () => {
+  // PriceFilter의 구간 값과 같은 경계 (하한 포함, 상한 미포함)
+  const BUCKETS: { minPrice?: number; maxPrice?: number }[] = [
+    { minPrice: 0, maxPrice: 30000 },
+    { minPrice: 30000, maxPrice: 50000 },
+    { minPrice: 50000, maxPrice: 100000 },
+    { minPrice: 100000, maxPrice: 200000 },
+    { minPrice: 200000 },
+  ];
+
+  interface PriceWhere {
+    gt?: number;
+    gte?: number;
+    lt?: number;
+    lte?: number;
+  }
+
+  const lastPriceWhere = (): PriceWhere => {
+    const call = mockProductFindMany.mock.calls.at(-1);
+    if (!call) throw new Error("similarProduct.findMany가 호출되지 않았다");
+    return (call[0] as { where: { representativePrice: PriceWhere } }).where.representativePrice;
+  };
+
+  /** where 조건을 가격 하나에 적용해 본다 */
+  const matches = (where: PriceWhere, price: number): boolean =>
+    (where.gt === undefined || price > where.gt) &&
+    (where.gte === undefined || price >= where.gte) &&
+    (where.lt === undefined || price < where.lt) &&
+    (where.lte === undefined || price <= where.lte);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockProductFindMany.mockResolvedValue([]);
+  });
+
+  it("하한은 포함(gte), 상한은 미포함(lt)으로 조회한다", async () => {
+    await getStyleProducts("style-1", { minPrice: 30000, maxPrice: 50000 });
+
+    expect(mockProductFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { styleId: "style-1", representativePrice: { gt: 0, gte: 30000, lt: 50000 } },
+      }),
+    );
+  });
+
+  it("상한이 없는 구간은 하한만 건다", async () => {
+    await getStyleProducts("style-1", { minPrice: 200000 });
+
+    expect(lastPriceWhere()).toEqual({ gt: 0, gte: 200000 });
+  });
+
+  it("가격대가 없으면 대표가격 0만 제외한다", async () => {
+    await getStyleProducts("style-1");
+
+    expect(lastPriceWhere()).toEqual({ gt: 0 });
+  });
+
+  it.each([1, 29999, 30000, 50000, 100000, 200000, 200001])(
+    "%i원은 정확히 한 구간에만 속한다",
+    async (price) => {
+      const hits: number[] = [];
+      for (const [index, bucket] of BUCKETS.entries()) {
+        await getStyleProducts("style-1", bucket);
+        if (matches(lastPriceWhere(), price)) hits.push(index);
+      }
+
+      expect(hits).toHaveLength(1);
+    },
+  );
+
+  it("경계 가격은 그 값으로 시작하는 구간에 속한다", async () => {
+    await getStyleProducts("style-1", BUCKETS[0]);
+    expect(matches(lastPriceWhere(), 30000)).toBe(false);
+
+    await getStyleProducts("style-1", BUCKETS[1]);
+    expect(matches(lastPriceWhere(), 30000)).toBe(true);
   });
 });

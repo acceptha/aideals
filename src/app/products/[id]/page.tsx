@@ -7,7 +7,7 @@ import { notFound } from "next/navigation";
 import { CloudinaryImage } from "@/components/CloudinaryImage";
 import { PurchaseLinkList } from "@/components/PurchaseLinkList";
 import { getProductById, getProductLinks } from "@/lib/data/products";
-import { formatPrice } from "@/utils/format";
+import { UNAVAILABLE_PRICE_LABEL, formatRepresentativePrice } from "@/utils/format";
 
 interface ProductDetailPageProps {
   params: Promise<{ id: string }>;
@@ -22,7 +22,9 @@ export const generateMetadata = async ({ params }: ProductDetailPageProps): Prom
   if (!product) return { title: "상품을 찾을 수 없어요 — aideals" };
 
   const title = `${product.brandName} ${product.productName} — aideals`;
-  const description = `${product.brandName} ${product.productName} ${formatPrice(product.representativePrice)} — 구매처별 가격을 비교하세요`;
+  // 대표가격 0(구매 가능한 곳 없음)이면 설명에서 가격을 뺀다
+  const price = formatRepresentativePrice(product.representativePrice);
+  const description = `${[product.brandName, product.productName, price].filter(Boolean).join(" ")} — 구매처별 가격을 비교하세요`;
   return {
     title,
     description,
@@ -43,6 +45,8 @@ export default async function ProductDetailPage({ params }: ProductDetailPagePro
   }
 
   const scorePercent = Math.round(product.similarityScore * 100);
+  // 모든 구매처가 품절이면 대표가격이 0이다. "0원" 대신 안내 문구를 보여준다
+  const price = formatRepresentativePrice(product.representativePrice);
 
   return (
     <div className="flex flex-col gap-6">
@@ -69,9 +73,11 @@ export default async function ProductDetailPage({ params }: ProductDetailPagePro
         <div className="flex flex-col gap-3">
           <p className="text-sm font-semibold text-gray-500">{product.brandName}</p>
           <h1 className="text-xl font-bold text-gray-900">{product.productName}</h1>
-          <p className="text-2xl font-bold text-gray-900">
-            {formatPrice(product.representativePrice)}
-          </p>
+          {price ? (
+            <p className="text-2xl font-bold text-gray-900">{price}</p>
+          ) : (
+            <p className="text-sm font-medium text-gray-500">{UNAVAILABLE_PRICE_LABEL}</p>
+          )}
           <div className="flex items-center gap-2">
             <div className="h-2 w-24 overflow-hidden rounded-full bg-gray-200">
               <div
