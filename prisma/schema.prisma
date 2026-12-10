@@ -40,6 +40,7 @@ model Account {
   user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([provider, providerAccountId])
+  @@index([userId])
   @@map("accounts")
 }
 
@@ -50,6 +51,7 @@ model Session {
   expires      DateTime
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId])
   @@map("sessions")
 }
 
@@ -90,6 +92,7 @@ model CelebStyle {
   category     Category         @relation(fields: [categoryId], references: [id])
   products     SimilarProduct[]
 
+  @@index([categoryId, createdAt])
   @@map("celeb_styles")
 }
 
@@ -105,6 +108,7 @@ model SimilarProduct {
   purchaseLinks       PurchaseLink[]
   style               CelebStyle     @relation(fields: [styleId], references: [id])
 
+  @@index([styleId])
   @@map("similar_products")
 }
 
@@ -118,7 +122,11 @@ model PurchaseLink {
   productUrl      String         @map("product_url")
   inStock         Boolean        @default(true) @map("in_stock")
   lastCheckedAt   DateTime       @default(now()) @map("last_checked_at")
+  // 크롤러가 마지막으로 시도한 시각 (성공 여부 무관). 배치 순환용 — 실패한 링크가 큐 앞을 계속 차지하지 않게 한다
+  lastAttemptedAt DateTime?      @map("last_attempted_at")
   product         SimilarProduct @relation(fields: [productId], references: [id])
 
+  @@index([productId])
+  @@index([lastAttemptedAt])
   @@map("purchase_links")
 }
