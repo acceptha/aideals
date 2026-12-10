@@ -4,8 +4,11 @@
  * W컨셉 상품 목록/상세 페이지의 HTML을 파싱하여
  * ScrapedProduct 형태로 변환한다.
  *
- * ⚠️ 외부 사이트의 HTML 구조가 변경되면 이 파서도 수정해야 한다.
- *    파서 변경 시 반드시 fixture 기반 테스트를 업데이트한다.
+ * 검증 상태 (2026-12-10):
+ * - 상세 파서: 실제 응답으로 검증됨. fixture도 실제 응답 발췌본이다.
+ * - 목록 파서: 미검증 · 크롤러에서 미사용. fixture는 손으로 만든 샘플이다.
+ *
+ * ⚠️ 외부 사이트의 HTML 구조가 변경되면 실제 응답으로 fixture를 교체하고 파서를 맞춘다.
  */
 
 import * as cheerio from "cheerio";
@@ -49,28 +52,28 @@ export const parseWconceptProductList = (html: string): ScrapedProduct[] => {
   return products;
 };
 
-/** W컨셉 상품 상세 페이지 HTML에서 상품 정보 추출 */
+/**
+ * W컨셉 상품 상세 페이지 HTML에서 상품 정보 추출.
+ *
+ * 셀렉터는 실제 응답(2026-12-10, https://www.wconcept.co.kr/Product/<id>) 기준이다.
+ * - 상품명: h3.product (PC/고정 헤더에 2번 나오므로 첫 번째만 사용)
+ * - 브랜드: .h_group h2.brand (첫 번째가 한글 브랜드명)
+ * - 판매가: .selling_price .offer_price (할인율 .discount_rate는 형제 요소라 섞이지 않는다)
+ * - 품절: 구매 버튼 영역(.btn_group)에 "SOLD OUT" 버튼이 있으면 품절
+ */
 export const parseWconceptProductDetail = (
   html: string,
 ): ScrapedProduct | null => {
   const $ = cheerio.load(html);
 
-  const productName =
-    $(".prd-detail__name").text().trim();
+  const productName = $("h3.product").first().text().trim();
+  const brandName = $(".h_group h2.brand").first().text().trim();
+  const priceStr = $(".selling_price .offer_price").first().text().trim();
+  const imageUrl = $('meta[property="og:image"]').attr("content") ?? "";
 
-  const brandName =
-    $(".prd-detail__brand").text().trim();
-
-  const priceStr =
-    $(".prd-detail__price").text().trim();
-
-  const imageUrl =
-    $(".prd-detail__img").attr("src") ?? "";
-
-  const isSoldOut =
-    $(".prd-detail__soldout").length > 0 ||
-    $(".prd-detail__btn--disabled").length > 0 ||
-    $(".prd-detail").hasClass("prd-detail--soldout");
+  const isSoldOut = $(".btn_group button")
+    .toArray()
+    .some((el) => $(el).text().trim().toUpperCase() === "SOLD OUT");
 
   if (!productName || !brandName || !priceStr) {
     return null;

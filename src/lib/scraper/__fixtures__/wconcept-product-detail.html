@@ -1,19 +1,60 @@
 <!--
-  W컨셉 상품 상세 페이지 fixture
-  실제 W컨셉 HTML 구조를 모사한 테스트용 샘플.
-  ⚠️ W컨셉 사이트 구조가 변경되면 이 fixture도 함께 업데이트해야 한다.
+  W컨셉 상품 상세 페이지 fixture (판매 중)
+  출처: https://www.wconcept.co.kr/Product/307500000 — 2026-12-10 실제 응답에서 파서가 읽는 요소만 발췌했다.
+  (og:image 메타, 상품명/브랜드 .h_group, 가격 .price_wrap, 구매 버튼 .btn_group)
+  사이트 구조가 바뀌면 실제 응답을 다시 받아 이 파일을 교체한다. 손으로 고쳐 쓰지 않는다.
 -->
-<div class="prd-detail">
-  <div class="prd-detail__gallery">
-    <img class="prd-detail__img" src="https://img.wconcept.co.kr/product/WC5001_detail.jpg" alt="트위드 재킷 상세" />
-  </div>
-
-  <div class="prd-detail__info">
-    <a href="/brand/sie" class="prd-detail__brand">시에</a>
-    <h1 class="prd-detail__name">클래식 트위드 재킷 - 네이비</h1>
-
-    <div class="prd-detail__price-wrap">
-      <em class="prd-detail__price">198,000원</em>
-    </div>
-  </div>
+<html>
+<head>
+<meta property="og:image" content="https://product-image.wconcept.co.kr/productimg/image/img2/00/307500000_OP90503.jpg">
+</head>
+<body>
+<div class="pdt_info">
+<div class="h_group">
+                            <h2 class="brand">
+                                <a href="/Brand/116258" onclick="GA4ClickEventBrand('GITIS', 'N');">지티스</a>                            </h2>
+                                    <button type="button" class="my_brand" onclick="FuncLogin();"><em>MY</em> <span></span> <em>BRAND</em></button>
+                            <div class="product_front">
+                                <p class="front" id="spanOutItemProductName"></p>
+                                <h3 class="product cottonusa">[한정특가/26년형] 지티스 변색없는 접이식 전기포트 라면 여행용 캠핑 햇반</h3>
+                                    <ul class="share">
+                                        <li>
+                                            <button type="button" class="btn_sns open-layer open-pop_share_product" onclick="WCK_CMM_SNS_RENEWAL_FN.KakaoShareInit('#btnShareKakao', {&quot;description&quot;:&quot;[GITIS 지티스] [한정특가/26년형] 지티스 변색없는 접이식 전기포트 라면 여행용 캠핑 햇반&quot;,&quot;url&quot;:&quot;www.wconcept.co.kr/Product/307500000&quot;,&quot;image&quot;:&quot;//product-image.wconcept.co.kr/productimg/image/img2/00/307500000_OP90503.jpg&quot;,&quot;btnTitle&quot;:&quot;Wconcept에서 확인&quot;});">
+                                                <figure>공유하기</figure>
+                                            </button>
+                                        </li>
+                                    </ul>
+                            </div>
+                        </div>
+<div class="price_wrap">
+<div class="price_info">
+<div class="discounted_price">
+                                        <del>69,600<span class="unit_price">원</span></del>
+                                    </div>
+<div class="offer_price_aside">
+<div class="selling_price">
+                                                <span class="discount_rate">55%</span>
+                                                <span class="offer_price">
+                                                    31,146
+                                                    <span class="unit_price">원</span>
+                                                </span>
+                                            </div>
 </div>
+</div>
+</div>
+<ul class="btn_group">
+                                    <li><button type="button" data-origin-place="top" class="btn" onclick="WCK_BUY_NOW(this, 'N');">바로 구매</button></li>
+                                        <li><button type="button" data-origin-place="top" class="btn black" name="maincart" onclick="FuncOrderWrap('N','Y','B', '', this);">쇼핑백 담기</button></li>
+                                            <li class="box_btn" style="display:">
+                                                <button type="button" class="btn_gift" id="btnGift" onclick="FuncLogin();"><span>선물하기</span></button>
+                                            </li>
+                            <li class="box_btn">
+                                <button type="button" class="btn_heart" page="detail" onclick="FuncLogin();">
+                                    <span>heart</span>
+                                    <p class="myHeartAllCount" id="myHeartAllCount"></p>
+                                </button>
+                            </li>
+                </ul>
+</div>
+</body>
+</html>

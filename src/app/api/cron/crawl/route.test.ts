@@ -54,7 +54,11 @@ describe("GET /api/cron/crawl", () => {
     expect(body.total).toBe(5);
     expect(body.success).toBe(4);
     expect(body.failed).toBe(1);
-    expect(mockCrawlAll).toHaveBeenCalledOnce();
+    // 실행 시간 제한 안에 끝나도록 배치 크기와 시간 예산을 넘긴다
+    expect(mockCrawlAll).toHaveBeenCalledWith({
+      limit: expect.any(Number),
+      timeBudgetMs: expect.any(Number),
+    });
   });
 
   it("토큰이 없으면 401을 반환한다", async () => {

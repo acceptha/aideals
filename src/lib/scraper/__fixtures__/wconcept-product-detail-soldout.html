@@ -1,0 +1,57 @@
+<!--
+  W컨셉 상품 상세 페이지 fixture (품절)
+  출처: https://www.wconcept.co.kr/Product/303000000 — 2026-12-10 실제 응답에서 파서가 읽는 요소만 발췌했다.
+  (og:image 메타, 상품명/브랜드 .h_group, 가격 .price_wrap, 구매 버튼 .btn_group)
+  사이트 구조가 바뀌면 실제 응답을 다시 받아 이 파일을 교체한다. 손으로 고쳐 쓰지 않는다.
+-->
+<html>
+<head>
+<meta property="og:image" content="https://product-image.wconcept.co.kr/productimg/image/img2/00/303000000.jpg">
+</head>
+<body>
+<div class="pdt_info">
+<div class="h_group">
+                            <h2 class="brand">
+                                <a href="/Brand/110584" onclick="GA4ClickEventBrand('P_LABEL', 'N');">플레이블</a>                            </h2>
+                                    <button type="button" class="my_brand" onclick="FuncLogin();"><em>MY</em> <span></span> <em>BRAND</em></button>
+                            <div class="product_front">
+                                <p class="front" id="spanOutItemProductName"></p>
+                                <h3 class="product cottonusa">P_LABEL 스웨트 팬츠 MW2SL024_BEG</h3>
+                                    <ul class="share">
+                                        <li>
+                                            <button type="button" class="btn_sns open-layer open-pop_share_product" onclick="WCK_CMM_SNS_RENEWAL_FN.KakaoShareInit('#btnShareKakao', {&quot;description&quot;:&quot;[P_LABEL 플레이블] P_LABEL 스웨트 팬츠 MW2SL024_BEG&quot;,&quot;url&quot;:&quot;www.wconcept.co.kr/Product/303000000&quot;,&quot;image&quot;:&quot;//product-image.wconcept.co.kr/productimg/image/img2/00/303000000.jpg&quot;,&quot;btnTitle&quot;:&quot;Wconcept에서 확인&quot;});">
+                                                <figure>공유하기</figure>
+                                            </button>
+                                        </li>
+                                    </ul>
+                            </div>
+                        </div>
+<div class="price_wrap">
+<div class="price_info">
+<div class="discounted_price">
+                                        <del>128,000<span class="unit_price">원</span></del>
+                                    </div>
+<div class="offer_price_aside">
+<div class="selling_price">
+                                                <span class="discount_rate">56%</span>
+                                                <span class="offer_price">
+                                                    56,320
+                                                    <span class="unit_price">원</span>
+                                                </span>
+                                            </div>
+</div>
+</div>
+</div>
+<ul class="btn_group">
+                            <li><button type="button" class="btn right_gray">SOLD OUT</button></li>
+                                    <li><button type="button" class="btn pink" onclick="FuncLogin();">재입고 알림</button></li>
+                            <li class="box_btn">
+                                <button type="button" class="btn_heart" page="detail" onclick="FuncLogin();">
+                                    <span>heart</span>
+                                    <p class="myHeartAllCount" id="myHeartAllCount"></p>
+                                </button>
+                            </li>
+                </ul>
+</div>
+</body>
+</html>

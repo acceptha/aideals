@@ -79,37 +79,35 @@ describe("parseWconceptProductList", () => {
 
 // ─── parseWconceptProductDetail ───
 
+// fixture는 실제 W컨셉 응답에서 발췌한 것이다 (__fixtures__ 파일 상단 주석 참고)
 describe("parseWconceptProductDetail", () => {
   const html = readFixture("wconcept-product-detail.html");
+  const soldOutHtml = readFixture("wconcept-product-detail-soldout.html");
 
-  it("상세 페이지에서 상품 정보를 추출한다", () => {
+  it("판매 중인 상품의 정보를 추출한다", () => {
     const product = parseWconceptProductDetail(html);
 
-    expect(product).not.toBeNull();
-    expect(product!.productName).toBe("클래식 트위드 재킷 - 네이비");
-    expect(product!.brandName).toBe("시에");
-    expect(product!.price).toBe(198000);
-    expect(product!.imageUrl).toBe(
-      "https://img.wconcept.co.kr/product/WC5001_detail.jpg",
-    );
-    expect(product!.inStock).toBe(true);
+    expect(product).toEqual({
+      productName: "[한정특가/26년형] 지티스 변색없는 접이식 전기포트 라면 여행용 캠핑 햇반",
+      brandName: "지티스",
+      price: 31146,
+      imageUrl:
+        "https://product-image.wconcept.co.kr/productimg/image/img2/00/307500000_OP90503.jpg",
+      productUrl: "",
+      inStock: true,
+    });
   });
 
-  it("productUrl은 빈 문자열로 반환한다", () => {
-    const product = parseWconceptProductDetail(html);
-    expect(product!.productUrl).toBe("");
+  it("할인율이 아닌 판매가를 가격으로 읽는다", () => {
+    // 품절 fixture: 정가 128,000 / 할인율 56% / 판매가 56,320
+    expect(parseWconceptProductDetail(soldOutHtml)!.price).toBe(56320);
   });
 
-  it("품절 표시가 있으면 inStock을 false로 반환한다", () => {
-    const soldOutHtml = `
-      <div>
-        <h1 class="prd-detail__name">품절 상품</h1>
-        <a class="prd-detail__brand">브랜드</a>
-        <em class="prd-detail__price">320,000원</em>
-        <span class="prd-detail__soldout">Sold Out</span>
-      </div>
-    `;
+  it("SOLD OUT 버튼이 있으면 inStock을 false로 반환한다", () => {
     const product = parseWconceptProductDetail(soldOutHtml);
+
+    expect(product!.productName).toBe("P_LABEL 스웨트 팬츠 MW2SL024_BEG");
+    expect(product!.brandName).toBe("플레이블");
     expect(product!.inStock).toBe(false);
   });
 

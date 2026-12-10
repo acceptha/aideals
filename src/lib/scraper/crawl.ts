@@ -1,13 +1,18 @@
 /**
  * 가격 크롤러 엔진
  *
- * PurchaseLink 레코드를 순회하며 각 플랫폼에서 최신 가격/재고를 수집하고
- * DB를 업데이트한다. API Route가 아닌 별도 스크립트(scripts/crawl-prices.ts)에서 호출한다.
+ * PurchaseLink를 "가장 오래전에 시도한 것부터" 배치로 가져와 각 플랫폼에서
+ * 최신 가격/재고를 수집하고 DB를 업데이트한다.
+ * Vercel Cron(/api/cron/crawl)과 수동 스크립트(scripts/crawl-prices.ts) 양쪽에서 호출한다.
  *
  * 흐름:
- *   PurchaseLink 전체 조회 → platformName으로 파서 선택 → productUrl로 HTML fetch
- *   → 파서로 가격/재고 추출 → PurchaseLink update → representativePrice 갱신
- *   → 관련 캐시 무효화
+ *   배치 조회(lastAttemptedAt 오름차순) → 시도 시각 기록 → 플랫폼별 그룹핑
+ *   → productUrl로 HTML fetch → 파서로 가격/재고 추출 → PurchaseLink update
+ *   → 변경된 상품의 representativePrice 갱신 → 관련 캐시 무효화
+ *
+ * 시간 제한:
+ *   서버리스 함수는 실행 시간이 제한되므로 deadline을 넘기면 새 요청을 시작하지 않고,
+ *   그때까지의 결과로 마무리(대표가격 갱신·캐시 무효화)한다. 못 돈 링크는 다음 실행에서 처리된다.
  */
 
 import { prisma } from "@/lib/prisma";
@@ -15,7 +20,7 @@ import { invalidateCache } from "@/lib/cache";
 import { logger } from "@/lib/logger";
 import { AppError } from "@/lib/api/errors";
 import type { ErrorCode } from "@/lib/api/errorCodes";
-import { getScraperByPlatform } from "./registry";
+import { getScraperByPlatform, getSupportedPlatforms } from "./registry";
 import { isSearchPageUrl } from "./utils";
 
 /** 크롤링 결과 단건 */
@@ -26,44 +31,100 @@ export interface CrawlLinkResult {
   success: boolean;
   oldPrice: number;
   newPrice: number | null;
+  /** 가격 또는 재고 상태가 바뀌었는지 (성공한 경우에만 의미 있음) */
+  changed: boolean;
   error?: string;
   errorCode?: ErrorCode;
 }
 
 /** 전체 크롤링 결과 요약 */
 export interface CrawlSummary {
+  /** 이번 배치에 포함된 링크 수 */
   total: number;
   success: number;
   failed: number;
+  /** 크롤링 대상이 아니거나(검색 URL), 시간 제한·플랫폼 연속 실패로 이번 실행에서 건너뛴 링크 수 */
   skipped: number;
   duration: number;
   results: CrawlLinkResult[];
 }
 
-/** 연속 실패 카운터 타입 */
+export interface CrawlOptions {
+  /** 한 번에 처리할 최대 링크 수. 미지정 시 전체 */
+  limit?: number;
+  /** 새 요청을 시작할 수 있는 시간 예산(ms). 미지정 시 제한 없음 */
+  timeBudgetMs?: number;
+  /** 테스트용 fetch 교체 */
+  fetchFn?: FetchHtml;
+  /** 같은 플랫폼 요청 사이 딜레이(ms). 테스트에서 0으로 줄인다 */
+  platformDelayMs?: number;
+}
+
+type FetchHtml = (url: string) => Promise<string>;
+
+interface LinkRow {
+  id: string;
+  productId: string;
+  platformName: string;
+  productUrl: string;
+  price: number;
+  inStock: boolean;
+}
+
+/** 플랫폼별 연속 실패 횟수 */
 type FailureCounter = Map<string, number>;
 
+/** 같은 플랫폼에서 이 횟수만큼 연속 실패하면 차단/장애로 보고 이번 실행에서 그 플랫폼을 중단한다 */
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
+
+/** 같은 플랫폼 요청 사이 기본 딜레이 (ms) */
+const PLATFORM_DELAY_MS = 1500;
+
+const FETCH_TIMEOUT_MS = 10_000;
+
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+const toMessage = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
+/** 실패/스킵 결과 생성 */
+const failure = (
+  link: LinkRow,
+  error: string,
+  errorCode?: ErrorCode,
+  newPrice: number | null = null,
+): CrawlLinkResult => ({
+  linkId: link.id,
+  productId: link.productId,
+  platform: link.platformName,
+  success: false,
+  oldPrice: link.price,
+  newPrice,
+  changed: false,
+  error,
+  ...(errorCode && { errorCode }),
+});
 
 /** 플랫폼 연속 실패 추적 + 로깅 */
 const trackFailure = (
   counter: FailureCounter,
-  platformName: string,
-  linkId: string,
+  link: LinkRow,
   errorMessage: string,
 ): void => {
-  const count = (counter.get(platformName) ?? 0) + 1;
-  counter.set(platformName, count);
+  const key = link.platformName.toLowerCase();
+  const count = (counter.get(key) ?? 0) + 1;
+  counter.set(key, count);
 
   if (count >= CONSECUTIVE_FAILURE_THRESHOLD) {
-    logger.error(`${platformName} ${count}회 연속 크롤링 실패 — 플랫폼 장애 가능성`, {
+    logger.error(`${link.platformName} ${count}회 연속 크롤링 실패 — 차단 또는 플랫폼 장애 가능성`, {
       context: "scraper:crawl",
-      data: { platform: platformName, count, linkId },
+      data: { platform: link.platformName, count, linkId: link.id, error: errorMessage },
     });
   } else {
     logger.warn("크롤링 단건 실패", {
       context: "scraper:crawl",
-      data: { linkId, platform: platformName, error: errorMessage },
+      data: { linkId: link.id, platform: link.platformName, error: errorMessage },
     });
   }
 };
@@ -72,9 +133,9 @@ const trackFailure = (
  * URL에서 HTML을 가져온다.
  * 테스트에서 교체할 수 있도록 별도 함수로 분리.
  */
-export const fetchHtml = async (url: string): Promise<string> => {
+export const fetchHtml: FetchHtml = async (url) => {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   try {
     const res = await fetch(url, {
@@ -87,6 +148,9 @@ export const fetchHtml = async (url: string): Promise<string> => {
       },
     });
 
+    if (res.status === 403 || res.status === 429) {
+      throw new Error(`HTTP ${res.status} — 사이트가 자동 요청을 차단함`);
+    }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${res.statusText}`);
     }
@@ -105,86 +169,44 @@ export const fetchHtml = async (url: string): Promise<string> => {
  *   단독 호출 시 이전 실행의 잔존 상태가 남지 않도록 한다.
  */
 export const crawlLink = async (
-  link: { id: string; productId: string; platformName: string; productUrl: string; price: number },
-  fetchFn: (url: string) => Promise<string> = fetchHtml,
+  link: LinkRow,
+  fetchFn: FetchHtml = fetchHtml,
   failureCounter: FailureCounter = new Map(),
 ): Promise<CrawlLinkResult> => {
   // 검색 페이지는 첫 상품 가격으로 덮어쓸 위험이 있어 크롤링하지 않는다 (실패 카운트에도 미포함)
   if (isSearchPageUrl(link.productUrl)) {
-    return {
-      linkId: link.id,
-      productId: link.productId,
-      platform: link.platformName,
-      success: false,
-      oldPrice: link.price,
-      newPrice: null,
-      error: `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`,
-    };
+    return failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`);
   }
 
   const scraper = getScraperByPlatform(link.platformName);
-
   if (!scraper) {
-    return {
-      linkId: link.id,
-      productId: link.productId,
-      platform: link.platformName,
-      success: false,
-      oldPrice: link.price,
-      newPrice: null,
-      error: `지원하지 않는 플랫폼: ${link.platformName}`,
-    };
+    return failure(link, `지원하지 않는 플랫폼: ${link.platformName}`);
   }
 
-  let html: string;
-
   // 1단계: HTML fetch
+  let html: string;
   try {
     html = await fetchFn(link.productUrl);
   } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
     const appError = AppError.fromCode(
       "SCRAPER_TARGET_UNREACHABLE",
-      `${link.platformName} 접근 실패: ${errorMessage}`,
-      { target: link.productUrl, timeout: 10_000 },
+      `${link.platformName} 접근 실패: ${toMessage(err)}`,
+      { target: link.productUrl },
     );
-
-    trackFailure(failureCounter, link.platformName, link.id, appError.message);
-
-    return {
-      linkId: link.id,
-      productId: link.productId,
-      platform: link.platformName,
-      success: false,
-      oldPrice: link.price,
-      newPrice: null,
-      error: appError.message,
-      errorCode: appError.code,
-    };
+    trackFailure(failureCounter, link, appError.message);
+    return failure(link, appError.message, appError.code);
   }
 
-  // 2단계: HTML 파싱
+  // 2단계: HTML 파싱 (가격이 0이면 셀렉터가 엉뚱한 요소를 읽은 것이므로 실패로 처리한다)
   const parsed = scraper.parseProductDetail(html);
-
-  if (!parsed) {
+  if (!parsed || parsed.price <= 0) {
     const appError = AppError.fromCode(
       "SCRAPER_PARSE_FAILED",
       `${link.platformName} HTML 파싱 실패`,
       { target: link.productUrl, parser: scraper.platform },
     );
-
-    trackFailure(failureCounter, link.platformName, link.id, appError.message);
-
-    return {
-      linkId: link.id,
-      productId: link.productId,
-      platform: link.platformName,
-      success: false,
-      oldPrice: link.price,
-      newPrice: null,
-      error: appError.message,
-      errorCode: appError.code,
-    };
+    trackFailure(failureCounter, link, appError.message);
+    return failure(link, appError.message, appError.code);
   }
 
   // 3단계: DB 업데이트
@@ -198,26 +220,16 @@ export const crawlLink = async (
       },
     });
   } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
+    const errorMessage = toMessage(err);
     logger.error("크롤링 DB 업데이트 실패", {
       context: "scraper:crawl",
       data: { linkId: link.id, error: errorMessage },
     });
-
-    return {
-      linkId: link.id,
-      productId: link.productId,
-      platform: link.platformName,
-      success: false,
-      oldPrice: link.price,
-      newPrice: parsed.price,
-      error: `DB 업데이트 실패: ${errorMessage}`,
-      errorCode: "INTERNAL_SERVER_ERROR",
-    };
+    return failure(link, `DB 업데이트 실패: ${errorMessage}`, "INTERNAL_SERVER_ERROR", parsed.price);
   }
 
   // 성공 — 연속 실패 카운터 리셋
-  failureCounter.set(link.platformName, 0);
+  failureCounter.set(link.platformName.toLowerCase(), 0);
 
   return {
     linkId: link.id,
@@ -226,159 +238,160 @@ export const crawlLink = async (
     success: true,
     oldPrice: link.price,
     newPrice: parsed.price,
+    changed: parsed.price !== link.price || parsed.inStock !== link.inStock,
   };
 };
 
 /**
- * SimilarProduct의 representativePrice를 해당 상품의 PurchaseLink 최저가로 갱신한다.
+ * SimilarProduct의 representativePrice를 재고 있는 PurchaseLink 최저가로 갱신한다.
+ * 재고 있는 링크가 없으면 0 (목록에서 제외됨).
+ *
+ * @returns 상품이 속한 스타일 id (캐시 무효화용)
  */
-export const updateRepresentativePrice = async (productId: string): Promise<void> => {
-  const links = await prisma.purchaseLink.findMany({
+export const updateRepresentativePrice = async (productId: string): Promise<string> => {
+  const cheapest = await prisma.purchaseLink.findFirst({
     where: { productId, inStock: true },
     select: { price: true },
     orderBy: { price: "asc" },
-    take: 1,
   });
 
-  await prisma.similarProduct.update({
+  const product = await prisma.similarProduct.update({
     where: { id: productId },
-    data: { representativePrice: links.length > 0 ? links[0].price : 0 },
+    data: { representativePrice: cheapest?.price ?? 0 },
+    select: { styleId: true },
   });
-};
-
-/** 같은 플랫폼 요청 사이 딜레이 (ms) */
-const PLATFORM_DELAY_MS = 1500;
-
-/** ms만큼 대기 */
-const delay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-type LinkRow = {
-  id: string;
-  productId: string;
-  platformName: string;
-  productUrl: string;
-  price: number;
+  return product.styleId;
 };
 
 /**
  * 단일 플랫폼 그룹을 순차 크롤링 (요청 간 딜레이 포함).
- * 미지원 플랫폼은 호출 전에 걸러지므로 여기서는 crawlLink만 실행한다.
+ * 시간 예산을 넘겼거나 연속 실패 임계치에 도달하면 남은 링크는 건너뛴다.
  */
 const crawlPlatformGroup = async (
   links: LinkRow[],
-  fetchFn: (url: string) => Promise<string>,
+  fetchFn: FetchHtml,
   failureCounter: FailureCounter,
+  deadline: number,
+  platformDelayMs: number,
 ): Promise<CrawlLinkResult[]> => {
   const results: CrawlLinkResult[] = [];
 
   for (let i = 0; i < links.length; i++) {
-    if (i > 0) await delay(PLATFORM_DELAY_MS);
-    results.push(await crawlLink(links[i], fetchFn, failureCounter));
+    const link = links[i];
+
+    if (Date.now() >= deadline) {
+      results.push(failure(link, "시간 제한으로 이번 실행에서 건너뜀"));
+      continue;
+    }
+    const failures = failureCounter.get(link.platformName.toLowerCase()) ?? 0;
+    if (failures >= CONSECUTIVE_FAILURE_THRESHOLD) {
+      results.push(failure(link, `${link.platformName} 연속 실패로 이번 실행에서 건너뜀`));
+      continue;
+    }
+
+    if (i > 0 && platformDelayMs > 0) await delay(platformDelayMs);
+    results.push(await crawlLink(link, fetchFn, failureCounter));
   }
 
   return results;
 };
 
 /**
- * 전체 PurchaseLink 크롤링 실행.
- * 플랫폼별로 그룹핑하여 서로 다른 플랫폼은 동시에, 같은 플랫폼 내에서는 딜레이를 두고 순차 실행한다.
+ * 변경된 상품의 대표가격을 갱신하고 관련 캐시를 무효화한다.
+ * 한 상품의 실패가 나머지 갱신을 막지 않도록 개별 처리한다.
  */
-export const crawlAll = async (
-  fetchFn: (url: string) => Promise<string> = fetchHtml,
-): Promise<CrawlSummary> => {
+const applyPriceChanges = async (productIds: Set<string>): Promise<void> => {
+  const styleIds = new Set<string>();
+
+  for (const productId of productIds) {
+    try {
+      styleIds.add(await updateRepresentativePrice(productId));
+      await invalidateCache(`product:${productId}*`);
+    } catch (err) {
+      logger.error("대표가격 갱신 실패", {
+        context: "scraper:crawl",
+        data: { productId, error: toMessage(err) },
+      });
+    }
+  }
+
+  // 대표가격은 스타일별 유사 상품 목록에만 노출된다 (스타일 목록·상세 캐시는 가격을 담지 않는다)
+  for (const styleId of styleIds) {
+    await invalidateCache(`style:${styleId}:products*`);
+  }
+};
+
+/**
+ * PurchaseLink 크롤링 실행.
+ * 지원 플랫폼의 링크를 오래전에 시도한 순으로 limit개 가져와,
+ * 서로 다른 플랫폼은 동시에, 같은 플랫폼 내에서는 딜레이를 두고 순차 실행한다.
+ */
+export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary> => {
   const start = Date.now();
+  const {
+    limit,
+    timeBudgetMs,
+    fetchFn = fetchHtml,
+    platformDelayMs = PLATFORM_DELAY_MS,
+  } = options;
+  const deadline = timeBudgetMs !== undefined ? start + timeBudgetMs : Infinity;
 
-  logger.info("크롤러 작업 시작", { context: "scraper:crawl" });
+  logger.info("크롤러 작업 시작", { context: "scraper:crawl", data: { limit, timeBudgetMs } });
 
-  // 크롤링 대상 조회
-  const links = await prisma.purchaseLink.findMany({
+  // 크롤링 대상 조회 — 한 번도 시도하지 않은 링크(null)가 가장 먼저 온다
+  const links: LinkRow[] = await prisma.purchaseLink.findMany({
+    where: { platformName: { in: getSupportedPlatforms(), mode: "insensitive" } },
+    orderBy: [{ lastAttemptedAt: { sort: "asc", nulls: "first" } }, { id: "asc" }],
+    ...(limit !== undefined && { take: limit }),
     select: {
       id: true,
       productId: true,
       platformName: true,
       productUrl: true,
       price: true,
+      inStock: true,
     },
   });
 
-  // 실행 단위별 독립 카운터 생성
-  const failureCounter: FailureCounter = new Map();
+  // 결과와 무관하게 시도 시각을 먼저 남긴다. 실패·스킵된 링크도 큐 뒤로 보내 다음 배치가 다른 링크를 보게 한다.
+  if (links.length > 0) {
+    await prisma.purchaseLink.updateMany({
+      where: { id: { in: links.map((link) => link.id) } },
+      data: { lastAttemptedAt: new Date() },
+    });
+  }
 
-  // 미지원 플랫폼 분리 + 지원 플랫폼 그룹핑
+  // 플랫폼별 그룹핑 (검색 페이지 URL은 요청 없이 스킵)
   const skippedResults: CrawlLinkResult[] = [];
   const platformGroups = new Map<string, LinkRow[]>();
 
   for (const link of links) {
     if (isSearchPageUrl(link.productUrl)) {
-      skippedResults.push({
-        linkId: link.id,
-        productId: link.productId,
-        platform: link.platformName,
-        success: false,
-        oldPrice: link.price,
-        newPrice: null,
-        error: `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`,
-      });
+      skippedResults.push(failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`));
       continue;
     }
-
-    const scraper = getScraperByPlatform(link.platformName);
-    if (!scraper) {
-      skippedResults.push({
-        linkId: link.id,
-        productId: link.productId,
-        platform: link.platformName,
-        success: false,
-        oldPrice: link.price,
-        newPrice: null,
-        error: `지원하지 않는 플랫폼: ${link.platformName}`,
-      });
-      continue;
-    }
-
-    const normalizedName = link.platformName.toLowerCase();
-    const group = platformGroups.get(normalizedName) ?? [];
-    group.push(link);
-    platformGroups.set(normalizedName, group);
+    const key = link.platformName.toLowerCase();
+    platformGroups.set(key, [...(platformGroups.get(key) ?? []), link]);
   }
 
   // 플랫폼별 병렬 실행, 같은 플랫폼 내에서는 딜레이 포함 순차 실행
+  const failureCounter: FailureCounter = new Map();
   const groupResults = await Promise.all(
     Array.from(platformGroups.values()).map((group) =>
-      crawlPlatformGroup(group, fetchFn, failureCounter),
+      crawlPlatformGroup(group, fetchFn, failureCounter, deadline, platformDelayMs),
     ),
   );
 
-  // 결과 집계
-  const crawledResults = groupResults.flat();
-  const allResults = [...skippedResults, ...crawledResults];
+  // 결과 집계 — errorCode가 없는 실패는 "시도하지 않고 건너뜀"이다
+  const results = [...skippedResults, ...groupResults.flat()];
+  const success = results.filter((r) => r.success).length;
+  const failed = results.filter((r) => !r.success && r.errorCode).length;
+  const skipped = results.length - success - failed;
 
-  let success = 0;
-  let failed = 0;
-  const priceChangedProductIds = new Set<string>();
-
-  for (const result of crawledResults) {
-    if (result.success) {
-      success++;
-      if (result.newPrice !== null && result.newPrice !== result.oldPrice) {
-        priceChangedProductIds.add(result.productId);
-      }
-    } else {
-      failed++;
-    }
-  }
-
-  // 가격 변경된 상품의 representativePrice 갱신 + 캐시 무효화
-  for (const productId of priceChangedProductIds) {
-    await updateRepresentativePrice(productId);
-    await invalidateCache(`product:${productId}*`);
-  }
-
-  if (priceChangedProductIds.size > 0) {
-    await invalidateCache("styles:*");
-    await invalidateCache("style:*");
-  }
+  const changedProductIds = new Set(
+    results.filter((r) => r.success && r.changed).map((r) => r.productId),
+  );
+  await applyPriceChanges(changedProductIds);
 
   const duration = Date.now() - start;
 
@@ -389,17 +402,11 @@ export const crawlAll = async (
       total: links.length,
       success,
       failed,
-      skipped: skippedResults.length,
+      skipped,
+      changedProducts: changedProductIds.size,
       platforms: Array.from(platformGroups.keys()),
     },
   });
 
-  return {
-    total: links.length,
-    success,
-    failed,
-    skipped: skippedResults.length,
-    duration,
-    results: allResults,
-  };
+  return { total: links.length, success, failed, skipped, duration, results };
 };

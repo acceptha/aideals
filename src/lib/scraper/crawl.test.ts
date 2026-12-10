@@ -2,15 +2,20 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ── Prisma mock ──
 const mockFindMany = vi.fn();
-const mockUpdate = vi.fn();
+const mockFindFirst = vi.fn();
+const mockLinkUpdate = vi.fn();
+const mockUpdateMany = vi.fn();
+const mockProductUpdate = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     purchaseLink: {
       findMany: (...args: unknown[]) => mockFindMany(...args),
-      update: (...args: unknown[]) => mockUpdate(...args),
+      findFirst: (...args: unknown[]) => mockFindFirst(...args),
+      update: (...args: unknown[]) => mockLinkUpdate(...args),
+      updateMany: (...args: unknown[]) => mockUpdateMany(...args),
     },
     similarProduct: {
-      update: (...args: unknown[]) => mockUpdate(...args),
+      update: (...args: unknown[]) => mockProductUpdate(...args),
     },
   },
 }));
@@ -60,11 +65,16 @@ const CM29_DETAIL_HTML = `
 `;
 
 const WCONCEPT_DETAIL_HTML = `
-<div>
-  <h1 class="prd-detail__name">테스트 상품</h1>
-  <a class="prd-detail__brand">테스트 브랜드</a>
-  <em class="prd-detail__price">45,000원</em>
-  <img class="prd-detail__img" src="https://img.test/1.jpg" />
+<div class="pdt_info">
+  <div class="h_group">
+    <h2 class="brand"><a>테스트 브랜드</a></h2>
+    <h3 class="product">테스트 상품</h3>
+  </div>
+  <div class="selling_price">
+    <span class="discount_rate">10%</span>
+    <span class="offer_price">45,000<span class="unit_price">원</span></span>
+  </div>
+  <ul class="btn_group"><li><button>바로 구매</button></li></ul>
 </div>
 `;
 
@@ -83,18 +93,27 @@ const makeLink = (overrides: Partial<{
   platformName: string;
   productUrl: string;
   price: number;
+  inStock: boolean;
 }> = {}) => ({
   id: "link-1",
   productId: "prod-1",
   platformName: "무신사",
   productUrl: "https://www.musinsa.com/app/goods/12345",
   price: 50000,
+  inStock: true,
   ...overrides,
 });
 
+/** 테스트에서는 플랫폼 간 딜레이 없이 실행한다 */
+const run = (fetchFn: (url: string) => Promise<string>, options: object = {}) =>
+  crawlAll({ fetchFn, platformDelayMs: 0, ...options });
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mockUpdate.mockResolvedValue({});
+  mockLinkUpdate.mockResolvedValue({});
+  mockUpdateMany.mockResolvedValue({ count: 0 });
+  mockFindFirst.mockResolvedValue({ price: 45000 });
+  mockProductUpdate.mockResolvedValue({ styleId: "style-1" });
 });
 
 // ─── crawlLink ───
@@ -109,8 +128,9 @@ describe("crawlLink", () => {
     expect(result.success).toBe(true);
     expect(result.newPrice).toBe(45000);
     expect(result.oldPrice).toBe(50000);
+    expect(result.changed).toBe(true);
     expect(fetchFn).toHaveBeenCalledWith(link.productUrl);
-    expect(mockUpdate).toHaveBeenCalledWith({
+    expect(mockLinkUpdate).toHaveBeenCalledWith({
       where: { id: "link-1" },
       data: expect.objectContaining({
         price: 45000,
@@ -121,22 +141,38 @@ describe("crawlLink", () => {
 
   it("품절 상품이면 inStock을 false로 업데이트한다", async () => {
     const fetchFn = vi.fn().mockResolvedValue(SOLD_OUT_HTML);
-    const link = makeLink();
 
-    const result = await crawlLink(link, fetchFn);
+    const result = await crawlLink(makeLink(), fetchFn);
 
     expect(result.success).toBe(true);
-    expect(mockUpdate).toHaveBeenCalledWith({
+    expect(mockLinkUpdate).toHaveBeenCalledWith({
       where: { id: "link-1" },
       data: expect.objectContaining({ inStock: false }),
     });
   });
 
+  it("가격은 같아도 재고 상태가 바뀌면 changed로 표시한다", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(SOLD_OUT_HTML);
+
+    const result = await crawlLink(makeLink({ price: 30000, inStock: true }), fetchFn);
+
+    expect(result.newPrice).toBe(30000);
+    expect(result.changed).toBe(true);
+  });
+
+  it("가격과 재고가 모두 같으면 changed가 false다", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
+
+    const result = await crawlLink(makeLink({ price: 45000, inStock: true }), fetchFn);
+
+    expect(result.success).toBe(true);
+    expect(result.changed).toBe(false);
+  });
+
   it("지원하지 않는 플랫폼이면 실패 결과를 반환한다", async () => {
     const fetchFn = vi.fn();
-    const link = makeLink({ platformName: "알리익스프레스" });
 
-    const result = await crawlLink(link, fetchFn);
+    const result = await crawlLink(makeLink({ platformName: "알리익스프레스" }), fetchFn);
 
     expect(result.success).toBe(false);
     expect(result.error).toContain("지원하지 않는 플랫폼");
@@ -154,38 +190,46 @@ describe("crawlLink", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("검색 페이지 URL");
     expect(fetchFn).not.toHaveBeenCalled();
-    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
   });
 
   it("fetch 실패 시 SCRAPER_TARGET_UNREACHABLE 에러 코드를 반환한다", async () => {
     const fetchFn = vi.fn().mockRejectedValue(new Error("네트워크 오류"));
-    const link = makeLink();
 
-    const result = await crawlLink(link, fetchFn);
+    const result = await crawlLink(makeLink(), fetchFn);
 
     expect(result.success).toBe(false);
     expect(result.error).toContain("네트워크 오류");
     expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
-    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
   });
 
   it("파싱 결과가 null이면 SCRAPER_PARSE_FAILED 에러 코드를 반환한다", async () => {
     const fetchFn = vi.fn().mockResolvedValue(UNPARSEABLE_HTML);
-    const link = makeLink();
 
-    const result = await crawlLink(link, fetchFn);
+    const result = await crawlLink(makeLink(), fetchFn);
 
     expect(result.success).toBe(false);
     expect(result.error).toContain("파싱 실패");
     expect(result.errorCode).toBe("SCRAPER_PARSE_FAILED");
   });
 
+  it("가격을 0으로 읽으면 파싱 실패로 처리하고 DB를 건드리지 않는다", async () => {
+    const zeroPriceHtml = DETAIL_HTML.replace("45,000원", "가격 문의");
+    const fetchFn = vi.fn().mockResolvedValue(zeroPriceHtml);
+
+    const result = await crawlLink(makeLink(), fetchFn);
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_PARSE_FAILED");
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
   it("DB 업데이트 실패 시 INTERNAL_SERVER_ERROR 에러 코드를 반환한다", async () => {
     const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
-    mockUpdate.mockRejectedValueOnce(new Error("DB 연결 오류"));
-    const link = makeLink();
+    mockLinkUpdate.mockRejectedValueOnce(new Error("DB 연결 오류"));
 
-    const result = await crawlLink(link, fetchFn);
+    const result = await crawlLink(makeLink(), fetchFn);
 
     expect(result.success).toBe(false);
     expect(result.errorCode).toBe("INTERNAL_SERVER_ERROR");
@@ -196,50 +240,47 @@ describe("crawlLink", () => {
 // ─── updateRepresentativePrice ───
 
 describe("updateRepresentativePrice", () => {
-  it("최저가로 representativePrice를 갱신한다", async () => {
-    mockFindMany.mockResolvedValue([{ price: 35000 }]);
+  it("재고 있는 링크의 최저가로 갱신하고 스타일 id를 반환한다", async () => {
+    mockFindFirst.mockResolvedValue({ price: 35000 });
 
-    await updateRepresentativePrice("prod-1");
+    const styleId = await updateRepresentativePrice("prod-1");
 
-    expect(mockFindMany).toHaveBeenCalledWith(
+    expect(mockFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { productId: "prod-1", inStock: true },
         orderBy: { price: "asc" },
-        take: 1,
       }),
     );
-    expect(mockUpdate).toHaveBeenCalledWith({
-      where: { id: "prod-1" },
-      data: { representativePrice: 35000 },
-    });
+    expect(mockProductUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "prod-1" },
+        data: { representativePrice: 35000 },
+      }),
+    );
+    expect(styleId).toBe("style-1");
   });
 
   it("재고 있는 링크가 없으면 representativePrice를 0으로 설정한다", async () => {
-    mockFindMany.mockResolvedValue([]);
+    mockFindFirst.mockResolvedValue(null);
 
     await updateRepresentativePrice("prod-1");
 
-    expect(mockUpdate).toHaveBeenCalledWith({
-      where: { id: "prod-1" },
-      data: { representativePrice: 0 },
-    });
+    expect(mockProductUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { representativePrice: 0 } }),
+    );
   });
 });
 
 // ─── crawlAll ───
 
 describe("crawlAll", () => {
-  it("전체 링크를 크롤링하고 요약 결과를 반환한다", async () => {
-    mockFindMany.mockResolvedValueOnce([
+  it("배치를 크롤링하고 요약 결과를 반환한다", async () => {
+    mockFindMany.mockResolvedValue([
       makeLink({ id: "link-1", productId: "prod-1", price: 50000 }),
       makeLink({ id: "link-2", productId: "prod-1", price: 60000 }),
     ]);
-    // updateRepresentativePrice 내부 호출용
-    mockFindMany.mockResolvedValue([{ price: 45000 }]);
 
-    const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
-
-    const summary = await crawlAll(fetchFn);
+    const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
 
     expect(summary.total).toBe(2);
     expect(summary.success).toBe(2);
@@ -248,105 +289,168 @@ describe("crawlAll", () => {
     expect(summary.duration).toBeGreaterThanOrEqual(0);
   });
 
-  it("가격 변경 시 캐시를 무효화한다", async () => {
-    mockFindMany.mockResolvedValueOnce([
-      makeLink({ id: "link-1", productId: "prod-1", price: 50000 }),
-    ]);
-    mockFindMany.mockResolvedValue([{ price: 45000 }]);
+  it("지원 플랫폼만, 오래전에 시도한 순으로 limit개 조회한다", async () => {
+    mockFindMany.mockResolvedValue([]);
 
-    const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
+    await run(vi.fn(), { limit: 30 });
 
-    await crawlAll(fetchFn);
-
-    // 상품 캐시 + 스타일 캐시 무효화
-    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
-    expect(mockInvalidateCache).toHaveBeenCalledWith("styles:*");
-    expect(mockInvalidateCache).toHaveBeenCalledWith("style:*");
+    const query = mockFindMany.mock.calls[0][0];
+    expect(query.take).toBe(30);
+    expect(query.orderBy[0]).toEqual({ lastAttemptedAt: { sort: "asc", nulls: "first" } });
+    expect(query.where.platformName.in).toContain("무신사");
+    expect(query.where.platformName.mode).toBe("insensitive");
   });
 
-  it("가격 변경이 없으면 캐시를 무효화하지 않는다", async () => {
-    mockFindMany.mockResolvedValueOnce([
+  it("결과와 무관하게 배치 전체의 시도 시각을 기록한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1" }),
+      makeLink({ id: "link-2", productUrl: "https://www.musinsa.com/search/goods?keyword=a" }),
+    ]);
+
+    await run(vi.fn().mockRejectedValue(new Error("HTTP 403")));
+
+    expect(mockUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["link-1", "link-2"] } },
+      data: { lastAttemptedAt: expect.any(Date) },
+    });
+  });
+
+  it("가격 변경 시 대표가격을 갱신하고 해당 상품·스타일 캐시만 무효화한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", price: 50000 }),
+    ]);
+
+    await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(mockProductUpdate).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
+    expect(mockInvalidateCache).toHaveBeenCalledWith("style:style-1:products*");
+    expect(mockInvalidateCache).toHaveBeenCalledTimes(2);
+  });
+
+  it("품절로만 바뀌어도 대표가격을 다시 계산한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", price: 30000, inStock: true }),
+    ]);
+
+    await run(vi.fn().mockResolvedValue(SOLD_OUT_HTML));
+
+    expect(mockProductUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("변경이 없으면 대표가격 갱신과 캐시 무효화를 하지 않는다", async () => {
+    mockFindMany.mockResolvedValue([
       makeLink({ id: "link-1", productId: "prod-1", price: 45000 }),
     ]);
 
-    const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
+    await run(vi.fn().mockResolvedValue(DETAIL_HTML));
 
-    await crawlAll(fetchFn);
-
+    expect(mockProductUpdate).not.toHaveBeenCalled();
     expect(mockInvalidateCache).not.toHaveBeenCalled();
   });
 
-  it("미지원 플랫폼은 skipped로 카운트한다", async () => {
-    mockFindMany.mockResolvedValueOnce([
-      makeLink({ id: "link-1", platformName: "쿠팡" }),
-    ]);
-
-    const fetchFn = vi.fn();
-
-    const summary = await crawlAll(fetchFn);
-
-    expect(summary.skipped).toBe(1);
-    expect(summary.success).toBe(0);
-    expect(fetchFn).not.toHaveBeenCalled();
-  });
-
-  it("검색 페이지 URL 링크는 skipped로 카운트한다", async () => {
-    mockFindMany.mockResolvedValueOnce([
+  it("검색 페이지 URL 링크는 요청 없이 skipped로 카운트한다", async () => {
+    mockFindMany.mockResolvedValue([
       makeLink({ id: "link-1", productUrl: "https://www.29cm.co.kr/store/search?keyword=a" }),
       makeLink({ id: "link-2", productUrl: "https://www.musinsa.com/app/goods/2" }),
     ]);
-
     const fetchFn = vi.fn().mockResolvedValue(DETAIL_HTML);
 
-    const summary = await crawlAll(fetchFn);
+    const summary = await run(fetchFn);
 
     expect(summary.skipped).toBe(1);
+    expect(summary.success).toBe(1);
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(fetchFn).toHaveBeenCalledWith("https://www.musinsa.com/app/goods/2");
   });
 
   it("링크가 없으면 빈 요약을 반환한다", async () => {
-    mockFindMany.mockResolvedValueOnce([]);
+    mockFindMany.mockResolvedValue([]);
 
-    const summary = await crawlAll(vi.fn());
+    const summary = await run(vi.fn());
 
-    expect(summary.total).toBe(0);
-    expect(summary.success).toBe(0);
-    expect(summary.failed).toBe(0);
+    expect(summary).toMatchObject({ total: 0, success: 0, failed: 0, skipped: 0 });
+    expect(mockUpdateMany).not.toHaveBeenCalled();
   });
 
-  it("서로 다른 플랫폼은 병렬로 실행한다", async () => {
-    mockFindMany.mockResolvedValueOnce([
-      makeLink({ id: "link-1", productId: "prod-1", platformName: "무신사", productUrl: "https://www.musinsa.com/goods/1", price: 50000 }),
-      makeLink({ id: "link-2", productId: "prod-2", platformName: "29cm", productUrl: "https://www.29cm.co.kr/product/2", price: 60000 }),
-      makeLink({ id: "link-3", productId: "prod-3", platformName: "w컨셉", productUrl: "https://www.wconcept.co.kr/Product/3", price: 70000 }),
+  it("서로 다른 플랫폼을 모두 크롤링한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", platformName: "무신사", productUrl: "https://www.musinsa.com/goods/1" }),
+      makeLink({ id: "link-2", productId: "prod-2", platformName: "29cm", productUrl: "https://www.29cm.co.kr/product/2" }),
+      makeLink({ id: "link-3", productId: "prod-3", platformName: "w컨셉", productUrl: "https://www.wconcept.co.kr/Product/3" }),
     ]);
-    mockFindMany.mockResolvedValue([{ price: 45000 }]);
-
     platformAwareFetchFn.mockClear();
-    const summary = await crawlAll(platformAwareFetchFn);
+
+    const summary = await run(platformAwareFetchFn);
 
     expect(summary.total).toBe(3);
     expect(summary.success).toBe(3);
-    expect(summary.skipped).toBe(0);
     expect(platformAwareFetchFn).toHaveBeenCalledTimes(3);
   });
 
-  it("지원/미지원 플랫폼이 섞여 있으면 각각 올바르게 집계한다", async () => {
-    mockFindMany.mockResolvedValueOnce([
-      makeLink({ id: "link-1", platformName: "무신사", productUrl: "https://www.musinsa.com/goods/1", price: 50000 }),
-      makeLink({ id: "link-2", platformName: "쿠팡", price: 30000 }),
-      makeLink({ id: "link-3", platformName: "29cm", productUrl: "https://www.29cm.co.kr/product/3", price: 60000 }),
-      makeLink({ id: "link-4", platformName: "cos 공식몰", price: 90000 }),
+  it("한 플랫폼이 3회 연속 실패하면 그 플랫폼의 남은 링크는 요청하지 않는다", async () => {
+    mockFindMany.mockResolvedValue(
+      [1, 2, 3, 4, 5].map((n) =>
+        makeLink({ id: `link-${n}`, productUrl: `https://www.musinsa.com/goods/${n}` }),
+      ),
+    );
+    const fetchFn = vi.fn().mockRejectedValue(new Error("HTTP 403 — 사이트가 자동 요청을 차단함"));
+
+    const summary = await run(fetchFn);
+
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(summary.failed).toBe(3);
+    expect(summary.skipped).toBe(2);
+  });
+
+  it("한 플랫폼의 차단이 다른 플랫폼 크롤링을 막지 않는다", async () => {
+    mockFindMany.mockResolvedValue([
+      ...[1, 2, 3, 4].map((n) =>
+        makeLink({ id: `m-${n}`, productUrl: `https://www.musinsa.com/goods/${n}` }),
+      ),
+      makeLink({ id: "w-1", productId: "prod-9", platformName: "w컨셉", productUrl: "https://www.wconcept.co.kr/Product/9" }),
     ]);
-    mockFindMany.mockResolvedValue([{ price: 45000 }]);
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url.includes("wconcept")
+        ? Promise.resolve(WCONCEPT_DETAIL_HTML)
+        : Promise.reject(new Error("HTTP 403")),
+    );
 
-    platformAwareFetchFn.mockClear();
-    const summary = await crawlAll(platformAwareFetchFn);
+    const summary = await run(fetchFn);
 
-    expect(summary.total).toBe(4);
-    expect(summary.success).toBe(2);   // 무신사, 29CM
-    expect(summary.skipped).toBe(2);   // 쿠팡, COS 공식몰
-    expect(platformAwareFetchFn).toHaveBeenCalledTimes(2);
+    expect(summary.success).toBe(1);
+    expect(summary.failed).toBe(3);
+    expect(summary.skipped).toBe(1);
+  });
+
+  it("시간 예산을 넘기면 새 요청을 시작하지 않고, 그때까지의 변경은 반영한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", productUrl: "https://www.musinsa.com/goods/1" }),
+      makeLink({ id: "link-2", productId: "prod-2", productUrl: "https://www.musinsa.com/goods/2" }),
+    ]);
+    // 첫 요청이 예산(20ms)보다 오래 걸린다
+    const fetchFn = vi.fn().mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(DETAIL_HTML), 40)),
+    );
+
+    const summary = await run(fetchFn, { timeBudgetMs: 20 });
+
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(summary.success).toBe(1);
+    expect(summary.skipped).toBe(1);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
+  });
+
+  it("한 상품의 대표가격 갱신이 실패해도 나머지는 계속 처리한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", productUrl: "https://www.musinsa.com/goods/1" }),
+      makeLink({ id: "link-2", productId: "prod-2", productUrl: "https://www.musinsa.com/goods/2" }),
+    ]);
+    mockProductUpdate.mockRejectedValueOnce(new Error("DB 오류"));
+
+    const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(summary.success).toBe(2);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-2*");
   });
 });
