@@ -19,6 +19,7 @@ import {
   isUnsplashApiUrl,
   searchUnsplashPhotos,
   triggerUnsplashDownload,
+  UNSPLASH_TIMEOUT_MS,
 } from "./unsplash";
 
 const mockFetch = vi.fn();
@@ -54,8 +55,19 @@ describe("unsplash", () => {
 
     expect(mockFetch).toHaveBeenCalledWith(
       "https://api.unsplash.com/photos/abc/download",
-      { headers: { Authorization: "Client-ID test-unsplash-access-key-123456" } },
+      {
+        headers: { Authorization: "Client-ID test-unsplash-access-key-123456" },
+        signal: expect.any(AbortSignal),
+      },
     );
+  });
+
+  it("다운로드 트리거가 시간 초과되어도 예외를 던지지 않는다", async () => {
+    mockFetch.mockRejectedValue(new DOMException("timed out", "TimeoutError"));
+
+    await expect(
+      triggerUnsplashDownload("https://api.unsplash.com/photos/abc/download"),
+    ).resolves.toBeUndefined();
   });
 
   it("외부 호스트 URL이면 호출하지 않는다", async () => {
@@ -84,6 +96,34 @@ describe("unsplash", () => {
 
   it("API 실패 시 UNSPLASH_API_FAILED를 던진다", async () => {
     mockFetch.mockResolvedValue(new Response("rate limited", { status: 403 }));
+
+    await expect(
+      searchUnsplashPhotos({ query: "coat", page: 1, perPage: 20 }),
+    ).rejects.toMatchObject({ code: "UNSPLASH_API_FAILED", statusCode: 502 });
+  });
+
+  it("검색 요청에 타임아웃 signal을 전달한다", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    mockFetch.mockResolvedValue(Response.json({ total: 0, total_pages: 0, results: [] }));
+
+    await searchUnsplashPhotos({ query: "coat", page: 1, perPage: 20 });
+
+    expect(timeoutSpy).toHaveBeenCalledWith(UNSPLASH_TIMEOUT_MS);
+    const init = mockFetch.mock.calls[0][1] as RequestInit;
+    expect(init.signal).toBe(timeoutSpy.mock.results[0].value);
+    timeoutSpy.mockRestore();
+  });
+
+  it("검색이 시간 초과되면 UNSPLASH_API_FAILED를 던진다", async () => {
+    mockFetch.mockRejectedValue(new DOMException("timed out", "TimeoutError"));
+
+    await expect(
+      searchUnsplashPhotos({ query: "coat", page: 1, perPage: 20 }),
+    ).rejects.toMatchObject({ code: "UNSPLASH_API_FAILED", statusCode: 502 });
+  });
+
+  it("네트워크 오류로 요청이 실패하면 UNSPLASH_API_FAILED를 던진다", async () => {
+    mockFetch.mockRejectedValue(new TypeError("fetch failed"));
 
     await expect(
       searchUnsplashPhotos({ query: "coat", page: 1, perPage: 20 }),

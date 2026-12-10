@@ -8,6 +8,22 @@ vi.mock("@/lib/auth", () => ({
   auth: () => Promise.resolve(mockSession),
 }));
 
+// ── next/server mock (after만 교체 — NextRequest/NextResponse는 실제 구현) ──
+// after()는 요청 스코프 밖에서 호출하면 throw하므로, 등록된 작업을 모아 두고
+// 테스트에서 "응답 이후" 시점에 직접 실행한다.
+type AfterTask = () => unknown;
+const afterTasks: AfterTask[] = [];
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (task: AfterTask) => {
+    afterTasks.push(task);
+  },
+}));
+
+const runAfterTasks = async (): Promise<void> => {
+  for (const task of afterTasks.splice(0)) await task();
+};
+
 // ── cloudinary mock ──
 const mockUpload = vi.fn();
 let mockCloudinary: unknown = { uploader: { upload: mockUpload } };
@@ -28,6 +44,7 @@ vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
 }));
 
+import { logger } from "@/lib/logger";
 import { POST } from "./route";
 
 const dummyCtx: RouteContext = { params: Promise.resolve({}) };
@@ -41,6 +58,13 @@ const VALID_BODY = {
   downloadTracker: "https://api.unsplash.com/photos/p1/download",
 };
 
+const UPLOAD_RESULT = {
+  secure_url: "https://res.cloudinary.com/demo/image/upload/v1/aideals/styles/x.jpg",
+  public_id: "aideals/styles/x",
+  width: 1000,
+  height: 1500,
+};
+
 function createReq(body: unknown): NextRequest {
   return new NextRequest("http://localhost:3000/api/admin/images/import", {
     method: "POST",
@@ -52,6 +76,7 @@ function createReq(body: unknown): NextRequest {
 describe("POST /api/admin/images/import", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    afterTasks.length = 0;
     mockSession = { user: { id: "u1", role: "admin" } };
     mockCloudinary = { uploader: { upload: mockUpload } };
   });
@@ -149,7 +174,68 @@ describe("POST /api/admin/images/import", () => {
       VALID_BODY.imageUrl,
       expect.objectContaining({ folder: "aideals/styles", tags: ["imported", "unsplash"] }),
     );
+  });
+
+  it("Cloudinary 호출에 20초 timeout 옵션을 전달한다", async () => {
+    mockUpload.mockResolvedValue(UPLOAD_RESULT);
+
+    await POST(createReq(VALID_BODY), dummyCtx);
+
+    expect(mockUpload).toHaveBeenCalledWith(
+      VALID_BODY.imageUrl,
+      expect.objectContaining({ timeout: 20_000 }),
+    );
+  });
+
+  it("Cloudinary가 시간 초과되면 502 UPLOAD_FAILED를 반환한다", async () => {
+    // SDK가 timeout 시 reject하는 값의 형태 (cloudinary/lib/uploader.js)
+    mockUpload.mockRejectedValue({
+      error: { message: "Request Timeout", http_code: 499, name: "TimeoutError" },
+    });
+
+    const res = await POST(createReq(VALID_BODY), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(502);
+    expect(body.code).toBe("UPLOAD_FAILED");
+  });
+
+  it("다운로드 트리거를 기다리지 않고 응답한 뒤 after에서 실행한다", async () => {
+    mockUpload.mockResolvedValue(UPLOAD_RESULT);
+    // 끝나지 않는 트리거 — 응답이 이를 기다린다면 테스트가 타임아웃된다
+    mockTrigger.mockReturnValue(new Promise<void>(() => {}));
+
+    const res = await POST(createReq(VALID_BODY), dummyCtx);
+
+    expect(res.status).toBe(200);
+    expect(mockTrigger).not.toHaveBeenCalled();
+    expect(afterTasks).toHaveLength(1);
+
+    void afterTasks[0]();
     expect(mockTrigger).toHaveBeenCalledWith(VALID_BODY.downloadTracker);
+  });
+
+  it("다운로드 트리거가 실패해도 요청은 성공하고 로그만 남긴다", async () => {
+    mockUpload.mockResolvedValue(UPLOAD_RESULT);
+    mockTrigger.mockRejectedValue(new Error("unsplash down"));
+
+    const res = await POST(createReq(VALID_BODY), dummyCtx);
+
+    expect(res.status).toBe(200);
+    await expect(runAfterTasks()).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Unsplash 다운로드 트리거 실패",
+      expect.objectContaining({ context: "images/import" }),
+    );
+  });
+
+  it("downloadTracker가 없으면 트리거를 예약하지 않는다", async () => {
+    mockUpload.mockResolvedValue(UPLOAD_RESULT);
+
+    const res = await POST(createReq({ ...VALID_BODY, downloadTracker: undefined }), dummyCtx);
+
+    expect(res.status).toBe(200);
+    expect(afterTasks).toHaveLength(0);
   });
 
   it("Cloudinary 복사 실패 시 502를 반환한다", async () => {
@@ -160,6 +246,7 @@ describe("POST /api/admin/images/import", () => {
 
     expect(res.status).toBe(502);
     expect(body.code).toBe("UPLOAD_FAILED");
+    expect(afterTasks).toHaveLength(0);
     expect(mockTrigger).not.toHaveBeenCalled();
   });
 });

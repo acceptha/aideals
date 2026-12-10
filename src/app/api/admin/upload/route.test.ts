@@ -72,8 +72,9 @@ function createReq(options?: {
   file?: File | null;
   folder?: string;
   tags?: string;
+  contentLength?: number;
 }): NextRequest {
-  const { token, file, folder, tags } = options ?? {};
+  const { token, file, folder, tags, contentLength } = options ?? {};
   const formData = new FormData();
 
   // file === undefined → 기본 파일 첨부, file === null → 파일 미첨부
@@ -85,6 +86,7 @@ function createReq(options?: {
 
   const headers: Record<string, string> = {};
   if (token) headers["authorization"] = `Bearer ${token}`;
+  if (contentLength !== undefined) headers["content-length"] = String(contentLength);
 
   return new NextRequest("http://localhost:3000/api/admin/upload", {
     method: "POST",
@@ -185,6 +187,50 @@ describe("POST /api/admin/upload", () => {
     expect(body.details.maxBytes).toBe(10 * 1024 * 1024);
   });
 
+  it("Content-Length가 한도를 넘으면 본문을 읽지 않고 413을 반환한다", async () => {
+    const req = createReq({
+      token: TOKEN,
+      contentLength: 10 * 1024 * 1024 + 64 * 1024 + 1,
+    });
+    const formDataSpy = vi.spyOn(req, "formData");
+
+    const res = await POST(req, dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(413);
+    expect(body.code).toBe("UPLOAD_FILE_TOO_LARGE");
+    expect(body.details.maxBytes).toBe(10 * 1024 * 1024);
+    expect(formDataSpy).not.toHaveBeenCalled();
+    expect(mockUploadStream).not.toHaveBeenCalled();
+  });
+
+  it("Content-Length가 multipart 여유분 이내면 본문 검증으로 넘어간다", async () => {
+    const req = createReq({
+      token: TOKEN,
+      file: null,
+      contentLength: 10 * 1024 * 1024 + 1024,
+    });
+
+    const res = await POST(req, dummyCtx);
+    const body = await res.json();
+
+    // Content-Length 검사를 통과해 파일 검증 단계까지 진행된다
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("UPLOAD_NO_FILE");
+  });
+
+  it("Content-Length가 없어도 본문을 읽은 뒤 크기 검사로 413을 반환한다", async () => {
+    const file = createFile({ sizeBytes: 10 * 1024 * 1024 + 1 });
+    const req = createReq({ token: TOKEN, file });
+    expect(req.headers.get("content-length")).toBeNull();
+
+    const res = await POST(req, dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(413);
+    expect(body.details.actualBytes).toBe(10 * 1024 * 1024 + 1);
+  });
+
   it("허용되지 않는 폴더면 400을 반환한다", async () => {
     const res = await POST(
       createReq({ token: TOKEN, folder: "hack" }),
@@ -235,7 +281,38 @@ describe("POST /api/admin/upload", () => {
     );
   });
 
+  it("Cloudinary 호출에 20초 timeout 옵션을 전달한다", async () => {
+    mockUploadResult = { secure_url: "u", public_id: "p", width: 1, height: 1, format: "jpg", bytes: 1 };
+
+    await POST(createReq({ token: TOKEN }), dummyCtx);
+
+    expect(mockUploadStream).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: 20_000 }),
+      expect.any(Function),
+    );
+  });
+
   // ── 실패 ──
+
+  it("Cloudinary가 시간 초과되면 502 UPLOAD_FAILED를 반환한다", async () => {
+    // SDK가 timeout 시 콜백에 넘기는 에러의 형태 (cloudinary/lib/uploader.js)
+    mockUploadStream.mockImplementationOnce((_options, callback) => {
+      queueMicrotask(() =>
+        callback({ message: "Request Timeout", http_code: 499, name: "TimeoutError" }, undefined),
+      );
+      return new Writable({
+        write(_chunk, _enc, next) {
+          next();
+        },
+      });
+    });
+
+    const res = await POST(createReq({ token: TOKEN }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(502);
+    expect(body.code).toBe("UPLOAD_FAILED");
+  });
 
   it("Cloudinary 업로드 실패 시 502를 반환한다", async () => {
     mockUploadResult = new Error("Cloudinary timeout");
