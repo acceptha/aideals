@@ -1,6 +1,7 @@
 // src/app/styles/[id]/page.tsx — 스타일 상세 → 유사 상품 비교
 
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CloudinaryImage } from "@/components/CloudinaryImage";
@@ -29,13 +30,30 @@ const parsePriceRange = (range: string | null): { minPrice?: number; maxPrice?: 
   return { minPrice: toPrice(minStr), maxPrice: toPrice(maxStr) };
 };
 
+/** generateMetadata와 페이지가 같은 스타일을 두 번 조회하지 않도록 요청 단위로 공유한다 */
+const loadStyle = cache(getStyleById);
+
+export const generateMetadata = async ({ params }: StyleDetailPageProps): Promise<Metadata> => {
+  const { id } = await params;
+  const style = await loadStyle(id);
+  if (!style) return { title: "스타일을 찾을 수 없어요 — aideals" };
+
+  const title = `${style.celebName} 스타일 — aideals`;
+  const description = `${style.celebName} 착용 스타일과 유사한 상품을 브랜드·가격별로 비교하세요`;
+  return {
+    title,
+    description,
+    openGraph: { title, description, images: [{ url: style.imageUrl }] },
+  };
+};
+
 export default async function StyleDetailPage({ params, searchParams }: StyleDetailPageProps) {
   const { id } = await params;
   const query = await searchParams;
   const sort = query.sort && isProductSort(query.sort) ? query.sort : "similarity";
   const priceRange = query.priceRange ?? null;
 
-  const style = await getStyleById(id);
+  const style = await loadStyle(id);
   if (!style) {
     notFound();
   }

@@ -1,5 +1,7 @@
 // src/app/products/[id]/page.tsx — 상품 상세 → 구매처 확인
 
+import { cache } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CloudinaryImage } from "@/components/CloudinaryImage";
@@ -11,10 +13,27 @@ interface ProductDetailPageProps {
   params: Promise<{ id: string }>;
 }
 
+/** generateMetadata와 페이지가 같은 상품을 두 번 조회하지 않도록 요청 단위로 공유한다 */
+const loadProduct = cache(getProductById);
+
+export const generateMetadata = async ({ params }: ProductDetailPageProps): Promise<Metadata> => {
+  const { id } = await params;
+  const product = await loadProduct(id);
+  if (!product) return { title: "상품을 찾을 수 없어요 — aideals" };
+
+  const title = `${product.brandName} ${product.productName} — aideals`;
+  const description = `${product.brandName} ${product.productName} ${formatPrice(product.representativePrice)} — 구매처별 가격을 비교하세요`;
+  return {
+    title,
+    description,
+    openGraph: { title, description, images: [{ url: product.productImageUrl }] },
+  };
+};
+
 export default async function ProductDetailPage({ params }: ProductDetailPageProps) {
   const { id } = await params;
 
-  const product = await getProductById(id);
+  const product = await loadProduct(id);
   if (!product) {
     notFound();
   }
