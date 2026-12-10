@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useAdminCrud } from "@/components/admin/useAdminCrud";
 import {
   createProductAction,
   updateProductAction,
@@ -27,35 +27,22 @@ interface Props {
 }
 
 export const ProductManager = ({ initialData, styles }: Props) => {
-  const [editId, setEditId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-
-  const handleCreate = (formData: FormData) => {
-    startTransition(async () => {
-      const result = await createProductAction(formData);
-      if (!result.success) setError(result.error ?? "생성 실패");
-      else { setShowForm(false); setError(null); }
-    });
-  };
-
-  const handleUpdate = (id: string, formData: FormData) => {
-    startTransition(async () => {
-      const result = await updateProductAction(id, formData);
-      if (!result.success) setError(result.error ?? "수정 실패");
-      else { setEditId(null); setError(null); }
-    });
-  };
-
-  const handleDelete = (id: string, name: string) => {
-    if (!confirm(`"${name}" 상품을 삭제하시겠습니까?`)) return;
-    startTransition(async () => {
-      const result = await deleteProductAction(id);
-      if (!result.success) setError(result.error ?? "삭제 실패");
-      else setError(null);
-    });
-  };
+  const {
+    editId,
+    setEditId,
+    showForm,
+    setShowForm,
+    error,
+    isPending,
+    handleCreate,
+    handleUpdate,
+    handleDelete,
+  } = useAdminCrud({
+    create: createProductAction,
+    update: updateProductAction,
+    remove: deleteProductAction,
+    confirmDeleteMessage: (name) => `"${name}" 상품을 삭제하시겠습니까?`,
+  });
 
   return (
     <div>

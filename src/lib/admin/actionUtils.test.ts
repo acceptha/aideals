@@ -15,6 +15,7 @@ vi.mock("@/lib/logger", () => ({
 
 import {
   FormError,
+  listOf,
   numberField,
   oneOf,
   optionalText,
@@ -126,5 +127,41 @@ describe("FormData 필드 리더", () => {
   it("oneOf는 허용값이 아니면 에러를 낸다", () => {
     expect(oneOf(form({ gender: "male" }), "gender", "성별", ["male", "female"])).toBe("male");
     expect(() => oneOf(form({ gender: "robot" }), "gender", "성별", ["male", "female"])).toThrow(FormError);
+  });
+
+  describe("listOf", () => {
+    const allowed = ["블랙", "화이트", "네이비"] as const;
+
+    const multi = (key: string, values: string[]): FormData => {
+      const formData = new FormData();
+      for (const value of values) formData.append(key, value);
+      return formData;
+    };
+
+    it("같은 name으로 제출된 값들을 배열로 반환한다", () => {
+      expect(listOf(multi("colors", ["블랙", "네이비"]), "colors", "색상", allowed)).toEqual(["블랙", "네이비"]);
+    });
+
+    it("값을 trim하고 빈 값과 중복을 버린다", () => {
+      expect(
+        listOf(multi("colors", [" 블랙 ", "", "   ", "블랙", "화이트"]), "colors", "색상", allowed),
+      ).toEqual(["블랙", "화이트"]);
+    });
+
+    it("하나도 선택하지 않으면 빈 배열을 반환한다", () => {
+      expect(listOf(form({}), "colors", "색상", allowed)).toEqual([]);
+      expect(listOf(form({ colors: "" }), "colors", "색상", allowed)).toEqual([]);
+    });
+
+    it("허용값이 아닌 값이 섞여 있으면 에러를 낸다", () => {
+      expect(() => listOf(multi("colors", ["블랙", "black"]), "colors", "색상", allowed)).toThrow(FormError);
+      expect(() => listOf(multi("colors", ["블랙", "black"]), "colors", "색상", allowed)).toThrow(
+        "색상 값이 올바르지 않습니다",
+      );
+    });
+
+    it("쉼표로 이어 붙인 한 개의 값은 허용하지 않는다", () => {
+      expect(() => listOf(form({ colors: "블랙,화이트" }), "colors", "색상", allowed)).toThrow(FormError);
+    });
   });
 });

@@ -13,6 +13,7 @@ import {
   optionalUrl,
   numberField,
   oneOf,
+  listOf,
   text,
   type ActionResult,
 } from "@/lib/admin/actionUtils";
@@ -30,13 +31,13 @@ import {
   updateLink,
   deleteLink,
 } from "@/lib/data/admin";
-import { GENDERS, SEASONS } from "@/lib/domain";
+import { COLORS, GENDERS, SEASONS } from "@/lib/domain";
 
 // ── Categories ──
 
 const parseCategory = (formData: FormData) => ({
   name: requiredText(formData, "name", "카테고리명"),
-  iconUrl: optionalText(formData, "iconUrl"),
+  iconUrl: optionalUrl(formData, "iconUrl", "아이콘 URL"),
   sortOrder: numberField(formData, "sortOrder", "정렬순서", { integer: true, fallback: 0 }),
 });
 
@@ -69,10 +70,7 @@ const parseStyle = (formData: FormData) => ({
   categoryId: requiredText(formData, "categoryId", "카테고리"),
   gender: oneOf(formData, "gender", "성별", GENDERS),
   season: oneOf(formData, "season", "시즌", SEASONS),
-  colors: text(formData, "colors")
-    .split(",")
-    .map((color) => color.trim())
-    .filter(Boolean),
+  colors: listOf(formData, "colors", "색상", COLORS),
   sourceUrl: optionalUrl(formData, "sourceUrl", "출처 URL"),
   photographer: optionalText(formData, "photographer"),
   sourceName: optionalText(formData, "sourceName"),
