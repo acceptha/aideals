@@ -425,7 +425,7 @@ npm test            # vitest run
 
 - **`process.env` 직접 접근 금지.** 반드시 `src/lib/env.ts`에서 export한 값을 import하여 사용한다.
 - **`NEXT_PUBLIC_` 접두사는 시크릿에 절대 붙이지 않는다.** 이 접두사가 붙으면 빌드 시 브라우저 번들에 인라인되어 누구나 볼 수 있다.
-- **환경 변수 추가 시 5곳을 한 세트로 업데이트한다:** `src/lib/env.ts` → `scripts/validate-env.ts`의 `ENV_RULES` → `.env.example` → `.env.local` → `PROJECT_RULES.md` 변수 목록 테이블
+- **환경 변수 추가 시 5곳을 한 세트로 업데이트한다:** `src/lib/env.ts` → `src/lib/envRules.ts`의 `ENV_RULES` → `.env.example` → `.env.local` → `PROJECT_RULES.md` 변수 목록 테이블
 
 ### 환경 변수 검증 타이밍
 
