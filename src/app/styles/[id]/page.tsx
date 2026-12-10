@@ -12,24 +12,13 @@ import { ProductSortBar } from "@/components/ProductSortBar.client";
 import { getStyleById, getStyleProducts } from "@/lib/data/styles";
 import { DEFAULT_PRODUCT_SORT, GENDER_LABEL, SEASON_LABEL, isProductSort } from "@/lib/domain";
 import { formatPrice } from "@/utils/format";
+import { parsePriceRange } from "@/utils/priceRange";
 import { firstParam, type PageSearchParams } from "@/utils/searchParams";
 
 interface StyleDetailPageProps {
   params: Promise<{ id: string }>;
   searchParams: Promise<PageSearchParams>;
 }
-
-/**
- * "30000-50000", "200000-" 형태의 가격대를 파싱한다. 숫자가 아니면 해당 경계는 무시한다.
- * 하한은 포함, 상한은 미포함이다 (getStyleProducts 참조)
- */
-const parsePriceRange = (range: string | null): { minPrice?: number; maxPrice?: number } => {
-  if (!range) return {};
-  const [minStr = "", maxStr = ""] = range.split("-");
-  const toPrice = (value: string): number | undefined =>
-    /^\d+$/.test(value) ? Number(value) : undefined;
-  return { minPrice: toPrice(minStr), maxPrice: toPrice(maxStr) };
-};
 
 /** generateMetadata와 페이지가 같은 스타일을 두 번 조회하지 않도록 요청 단위로 공유한다 */
 const loadStyle = cache(getStyleById);

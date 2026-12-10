@@ -6,6 +6,10 @@ describe("formatPrice", () => {
     expect(formatPrice(29900)).toBe("29,900원");
     expect(formatPrice(0)).toBe("0원");
   });
+
+  it("백만 단위 이상은 구분 기호를 세 자리마다 넣는다", () => {
+    expect(formatPrice(1234567)).toBe("1,234,567원");
+  });
 });
 
 describe("formatRepresentativePrice", () => {
