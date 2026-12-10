@@ -10,6 +10,7 @@
 - 카테고리 아이콘을 그리드로 표시
 - 모바일: 3열, 데스크톱: 6열
 - 대분류 6개 클릭 시 `/styles?categoryId=`로 이동
+- Server Component. 단순 이동이므로 `<Link>`로 렌더링한다 (`src/components/CategoryGrid.tsx`)
 
 ## StyleCard
 

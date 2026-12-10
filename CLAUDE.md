@@ -95,6 +95,7 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 - 카테고리 아이콘을 그리드로 표시
 - 모바일: 3열, 데스크톱: 6열
 - 대분류 6개 클릭 시 해당 카테고리의 스타일 목록(`/styles?categoryId=`)으로 이동
+- 단순 이동이므로 Server Component + `<Link>`로 렌더링한다 (버튼 + `router.push`를 쓰지 않는다)
 
 ### StyleCard
 
@@ -155,7 +156,8 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 ### 도메인 허용값·공용 유틸
 
 - 성별·시즌·이미지 폴더의 허용값과 표시 라벨은 `src/lib/domain.ts`에만 정의한다. 컴포넌트·라우트에 문자열 배열을 다시 쓰지 않는다.
-- 가격 표시는 `src/utils/format.ts`의 `formatPrice`, 계절 우선순위는 `src/utils/season.ts`를 쓴다.
+- 가격 표시는 `src/utils/format.ts`의 `formatPrice`, 계절 우선순위는 `src/utils/season.ts`, 페이지 번호 계산은 `src/utils/pagination.ts`를 쓴다.
+- `representativePrice`는 재고 있는 구매처의 최저가에서 파생되는 값이다. 구매처를 바꾸는 코드는 `syncRepresentativePrice`(`src/lib/data/products.ts`)를 호출한다.
 - data 계층(`src/lib/data/`)이 반환하는 값은 JSON 직렬화된 형태다. **날짜 필드는 ISO 문자열**이므로 `src/types/index.ts`의 타입을 쓰고, Date가 필요하면 소비 측에서 `new Date()`로 변환한다.
 
 ### Prisma
@@ -444,7 +446,7 @@ npm test            # vitest run
 
 - Prisma 클라이언트를 Server Component나 API Route에서만 사용한다. 클라이언트 컴포넌트에서 직접 import하면 빌드가 실패한다.
 - `"use client"` 지시어는 실제로 브라우저 상호작용이 필요한 컴포넌트에만 붙인다. 남용하면 Server Components의 성능 이점을 잃는다.
-- 크롤러 파서는 반드시 **실제 응답에서 발췌한 fixture**로 검증한다. 추정한 HTML로 fixture를 만들면 테스트는 통과해도 운영에서는 동작하지 않는다. 플랫폼별 검증 상태는 `docs/crawler.md` 참조.
+- 크롤러 레지스트리에는 실제 응답으로 검증한 플랫폼만 등록한다. 파서는 반드시 **실제 응답에서 발췌한 fixture**로 검증한다. 추정한 HTML로 fixture를 만들면 테스트는 통과해도 운영에서는 동작하지 않는다. 플랫폼별 검증 상태는 `docs/crawler.md` 참조.
 - 무신사·29CM처럼 서버 요청을 차단(403)하는 사이트는 차단을 우회하지 않는다. 공식/제휴 API 또는 관리자 수동 입력으로 해결한다.
 - Cron 크롤링은 함수 실행 시간 제한이 있으므로 전체를 한 번에 돌지 않는다. `crawlAll({ limit, timeBudgetMs })`로 배치 처리한다.
 - 목록 조회는 DB에서 페이지네이션한다. 전체를 읽어 메모리에서 `slice`하지 않는다.

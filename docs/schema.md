@@ -28,7 +28,7 @@ Category ──1:N──▶ CelebStyle ──1:N──▶ SimilarProduct ──1
 - User `role` 허용 값: `"user"`(기본) | `"admin"`. 관리자 지정은 `npm run set-admin`
 - PurchaseLink `productUrl`이 검색 결과 페이지(`/search`, `searchResult`)면 크롤러가 가격을 갱신하지 않는다 (`isSearchPageUrl`)
 - PurchaseLink `lastCheckedAt`은 **가격을 실제로 확인한 시각**(스테일 경고 기준), `lastAttemptedAt`은 크롤러가 **시도한 시각**(성공 여부 무관, 배치 순환용)이다
-- SimilarProduct `representativePrice`는 재고 있는 구매처의 최저가. 재고 있는 구매처가 없으면 0이고, 0인 상품은 목록·검색에 노출되지 않는다
+- SimilarProduct `representativePrice`는 재고 있는 구매처의 최저가. 크롤러와 관리자 구매처 추가·수정·삭제가 모두 `syncRepresentativePrice`로 다시 계산한다 (구매처가 아직 없는 상품만 폼 입력값을 쓴다). 재고 있는 구매처가 없으면 0이고, 0인 상품은 목록·검색에 노출되지 않는다
 - 허용값(gender, season 등)은 DB 제약이 아니라 쓰기 경로에서 검증한다. 목록은 `src/lib/domain.ts`
 - 관리자 입력 URL(`imageUrl`, `productImageUrl`, `productUrl`, `platformLogoUrl`, `sourceUrl`)은 http(s)만 허용
 

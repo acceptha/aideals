@@ -212,7 +212,7 @@ aideals/
 - [x] 통합 검색
 
 ### Phase 3 — 데이터 확장 (2주)
-- [x] 가격 크롤러 (Cheerio + Vercel Cron) — 실제 동작은 W컨셉만. 무신사/29CM은 서버 요청이 차단됨 (`docs/crawler.md`)
+- [x] 가격 크롤러 (Cheerio + Vercel Cron) — W컨셉만 지원. 무신사/29CM은 서버 요청이 차단되어 관리자 수동 입력 (`docs/crawler.md`)
 - [x] Upstash Redis 캐싱
 - [x] Cloudinary 이미지 파이프라인
 - [x] 관리자 페이지 (CRUD + Unsplash 이미지 검색)

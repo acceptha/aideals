@@ -13,10 +13,10 @@
 
 | 영역 | 변경 |
 |------|------|
-| 크롤러 | 실제 사이트 확인 결과 무신사·29CM은 서버 요청이 403으로 차단되고, W컨셉 파서는 실제 HTML과 맞지 않았다. W컨셉 상세 파서를 실제 응답 기준으로 재작성. Cron은 60건·40초 배치로 전환, 플랫폼 3회 연속 실패 시 중단, 품절 전환 시에도 대표가격 재계산. 상세: `docs/crawler.md` |
+| 크롤러 | 미검증 무신사·29CM 파서와 미사용 목록 파서 삭제(레지스트리는 검증된 W컨셉만). 실제 사이트 확인 결과 무신사·29CM은 서버 요청이 403으로 차단되고, W컨셉 파서는 실제 HTML과 맞지 않았다. W컨셉 상세 파서를 실제 응답 기준으로 재작성. Cron은 60건·40초 배치로 전환, 플랫폼 3회 연속 실패 시 중단, 품절 전환 시에도 대표가격 재계산. 상세: `docs/crawler.md` |
 | 성능 | FK 인덱스 추가. 스타일 목록을 DB 페이지네이션으로 전환(`getStylesPage`). 검색 쿼리 병렬화 |
 | 타입 | data 계층 반환값을 직렬화된 형태(날짜 = ISO 문자열)로 통일 — 캐시 히트/미스의 형태가 같아졌다 |
-| 관리자 | Server Action을 `runAdminAction` + FormData 리더로 재작성. 0 입력 가능, 숫자·URL·허용값 검증, DB 에러 구분 |
+| 관리자 | 목록 3종 페이지네이션(50건). 구매처 추가·수정·삭제 시 대표가격 자동 재계산. Server Action을 `runAdminAction` + FormData 리더로 재작성. 0 입력 가능, 숫자·URL·허용값 검증, DB 에러 구분 |
 | UI | FilterBar가 URL 쿼리를 기준으로 동작 (스토어·zustand 제거). 최저가 배지는 재고 있는 링크만 대상 |
 | 중복 제거 | `src/lib/domain.ts`(허용값·라벨), `src/utils/format.ts`, `src/utils/season.ts`, `requireAdmin`, `hasValidCronSecret` |
 | 자동화 | `npm test`·`npm run typecheck` 스크립트, GitHub Actions CI, 훅을 `.githooks/`로 버전 관리 (`npm run hooks:install`) |
@@ -140,7 +140,7 @@
 
 | 컴포넌트 | 타입 | 파일 |
 |---------|------|------|
-| CategoryGrid | Client | `src/components/CategoryGrid.client.tsx` |
+| CategoryGrid | Server | `src/components/CategoryGrid.tsx` |
 | StyleCard | Server | `src/components/StyleCard.tsx` |
 | FilterBar | Client | `src/components/FilterBar.client.tsx` |
 | Pagination | Client | `src/components/Pagination.client.tsx` |
@@ -179,7 +179,7 @@
 
 필터·정렬·페이지 상태는 URL 쿼리 파라미터가 기준이다. 전역 스토어는 없다 (2026-12-10 `useFilterStore` 제거).
 
-### 테스트 (218개 전체 통과, 25 파일, data 계층 mock + fixture 기반 — 아래 표의 건수는 2026-10-20 기준)
+### 테스트 (183개 전체 통과, 24 파일, data 계층 mock + fixture 기반 — 아래 표의 건수는 2026-10-20 기준)
 
 | 테스트 | 파일 | 건수 |
 |--------|------|------|
@@ -201,8 +201,6 @@
 | POST /api/admin/upload | `src/app/api/admin/upload/route.test.ts` | 9 |
 | GET /api/admin/images/search | `src/app/api/admin/images/search/route.test.ts` | 5 |
 | POST /api/admin/images/import | `src/app/api/admin/images/import/route.test.ts` | 9 |
-| 무신사 스크래퍼 파서 | `src/lib/scraper/musinsa.test.ts` | 23 |
-| 29CM 스크래퍼 파서 | `src/lib/scraper/cm29.test.ts` | 14 |
 | W컨셉 스크래퍼 파서 | `src/lib/scraper/wconcept.test.ts` | 14 |
 | 크롤링 엔진 (검색 URL 스킵 포함) | `src/lib/scraper/crawl.test.ts` | 17 |
 | 스크래퍼 유틸 (parsePrice, isSearchPageUrl) | `src/lib/scraper/utils.test.ts` | 3 |
@@ -211,8 +209,6 @@
 
 | 항목 | 파일 |
 |------|------|
-| 무신사 HTML 파서 (Cheerio 기반) | `src/lib/scraper/musinsa.ts` |
-| 29CM HTML 파서 (Cheerio 기반) | `src/lib/scraper/cm29.ts` |
 | W컨셉 HTML 파서 (Cheerio 기반) | `src/lib/scraper/wconcept.ts` |
 | 플랫폼 스크래퍼 레지스트리 | `src/lib/scraper/registry.ts` |
 | 공용 유틸 (parsePrice, isSearchPageUrl — 검색 페이지 URL은 크롤링 제외) | `src/lib/scraper/utils.ts` |
@@ -328,7 +324,7 @@ src/
 │   │   ├── Badge.tsx
 │   │   └── Skeleton.tsx
 │   ├── CloudinaryImage.tsx          ← Cloudinary loader + blur placeholder 래퍼
-│   ├── CategoryGrid.client.tsx
+│   ├── CategoryGrid.tsx
 │   ├── StyleCard.tsx
 │   ├── FilterBar.client.tsx
 │   ├── Pagination.client.tsx       ← 페이지네이션 UI
@@ -366,15 +362,14 @@ src/
 │   ├── env.ts
 │   ├── envRules.ts
 │   └── scraper/
-│       ├── musinsa.ts              (+musinsa.test.ts)
-│       ├── cm29.ts                 (+cm29.test.ts)
 │       ├── wconcept.ts             (+wconcept.test.ts)
 │       ├── crawl.ts                (+crawl.test.ts)  ← 크롤링 엔진
 │       ├── registry.ts             ← 플랫폼 스크래퍼 레지스트리
 │       ├── utils.ts                ← parsePrice, isSearchPageUrl
-│       └── __fixtures__/           ← HTML fixture 7개 (W컨셉 상세 2개만 실제 응답 발췌)
+│       └── __fixtures__/           ← HTML fixture 2개 (W컨셉 상세, 실제 응답 발췌)
 ├── utils/
 │   ├── format.ts                   ← formatPrice
+│   ├── pagination.ts              (+pagination.test.ts)  ← parsePageParam, getTotalPages
 │   └── season.ts                  (+season.test.ts)  ← getPrioritySeasons
 └── types/
     ├── index.ts
@@ -454,11 +449,8 @@ src/
 
 ### 기술 부채
 
-- **무신사·29CM 가격 수집 불가**: 서버 요청이 403으로 차단된다. 공식/제휴 API 도입 또는 관리자 수동 입력으로 운영할지 결정 필요. 두 플랫폼의 파서·fixture는 추정 구조라 미검증 (`docs/crawler.md`)
-- **미사용 목록 파서**: `parse*ProductList` 3종은 크롤러에서 쓰지 않는다. 쓸 계획이 없으면 삭제 대상
+- **무신사·29CM 가격 수집 불가**: 서버 요청이 403으로 차단되어 크롤러 대상에서 뺐다. 현재는 관리자 수동 입력. 자동화하려면 공식/제휴 API가 필요하다 (`docs/crawler.md`)
 - **검색**: `contains`(ILIKE `%q%`) 풀스캔. 데이터가 수천 건을 넘으면 `pg_trgm` GIN 인덱스 도입. 검색어별 캐시는 적중률이 낮으므로 인기 검색어만 캐싱하는 방식 검토
-- **관리자 목록 페이지네이션 없음**: 관리자 화면은 전체 행을 한 번에 불러온다. 수백 건을 넘으면 페이지네이션 필요
-- **대표가격 동기화**: 크롤러는 `representativePrice`를 자동 재계산하지만, 관리자가 구매처를 직접 추가·수정할 때는 재계산하지 않는다 (상품 폼에서 수동 입력)
 - **캐시 무효화 방식**: SCAN 패턴 삭제. 키가 많아지면 태그/버전 키 방식으로 전환 검토
 
 ---

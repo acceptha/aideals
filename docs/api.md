@@ -47,3 +47,5 @@
 - 관리자 세션 API는 비로그인 시 401(`AUTH_REQUIRED`), 일반 사용자는 403(`AUTH_FORBIDDEN`)
 - 관리자 CRUD는 API가 아닌 Server Actions(`src/app/admin/actions.ts`)로 처리한다
 - 목록 API의 정렬·페이지네이션은 DB에서 처리한다. 응답의 날짜 필드(`createdAt`, `lastCheckedAt`)는 ISO 문자열이다
+
+- `/api/search`의 `q`는 앞뒤 공백을 제거하며 50자를 넘으면 400(`INVALID_FILTER_VALUE`)을 반환한다
