@@ -14,7 +14,9 @@ const MAX_RESULTS = 20;
 
 /** 통합 검색 (셀럽 + 브랜드/상품) */
 export const searchAll = (query: string, type?: "celeb" | "brand" | "product") => {
-  const cacheKey = buildCacheKey("search", { q: query, type });
+  // 검색은 대소문자를 구분하지 않으므로(mode: "insensitive") 키도 정규화해 같은 결과를 공유한다.
+  // 쿼리에는 원래 검색어를 그대로 쓴다. 앞뒤 공백은 호출 측(API Route)이 이미 제거한다.
+  const cacheKey = buildCacheKey("search", { q: query.trim().toLowerCase(), type });
 
   const searchCelebs = !type || type === "celeb";
   const productConditions: Prisma.SimilarProductWhereInput[] = [];

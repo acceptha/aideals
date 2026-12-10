@@ -98,13 +98,26 @@ export const withCache = async <T>(
   return data;
 };
 
-/** 패턴 기반 캐시 무효화 (키 prefix 삭제) */
+/**
+ * 캐시 무효화. 절대 throw하지 않는다.
+ *
+ * - `*`가 없는 패턴은 키 하나이므로 SCAN 없이 바로 DEL한다.
+ * - `*`가 있으면 SCAN으로 일치하는 키를 찾아 지운다.
+ * - 서킷이 열려 있으면 건너뛴다. Redis 장애 중 쓰기 경로(관리자 CUD, 크롤러)가 매번
+ *   실패하는 호출과 경고 로그를 반복하지 않게 한다. 실패하면 서킷을 열고, 로그는
+ *   withCache와 같이 서킷 구간당 한 번만 남는다.
+ *   (장애가 30초 안에 복구되면 그 사이 건너뛴 키는 TTL 동안 stale로 남을 수 있다)
+ */
 export const invalidateCache = async (pattern: string): Promise<void> => {
-  // 서킷이 열려 있어도 시도한다 — 건너뛰면 Redis 복구 후 stale 캐시가 TTL 동안 남는다
-  if (!redis) return;
+  if (!redis || isCircuitOpen()) return;
   const client = redis;
 
   try {
+    if (!pattern.includes("*")) {
+      await client.del(pattern);
+      return;
+    }
+
     let cursor = "0";
     do {
       const result = await client.scan(cursor, { match: pattern, count: 100 });
@@ -115,19 +128,33 @@ export const invalidateCache = async (pattern: string): Promise<void> => {
       }
     } while (cursor !== "0");
   } catch (err) {
-    logger.warn("캐시 무효화 실패", {
-      context: "cache",
-      data: { pattern, error: (err as Error).message },
+    openCircuit("캐시 무효화 실패", {
+      pattern,
+      error: err instanceof Error ? err.message : String(err),
     });
   }
 };
 
-/** 쿼리 파라미터를 캐시 키로 변환 */
+/**
+ * 캐시 키에 넣을 값을 인코딩한다.
+ * 구분자(`&`, `=`, `:`, `,`)가 값 안에 그대로 들어가면 서로 다른 파라미터 조합이
+ * 같은 키가 되므로(예: color="red&gender=male") encodeURIComponent로 이스케이프한다.
+ * 배열은 원소별로 인코딩한 뒤 `,`로 잇는다.
+ */
+const encodeKeyValue = (value: unknown): string =>
+  Array.isArray(value)
+    ? value.map((item) => encodeURIComponent(String(item))).join(",")
+    : encodeURIComponent(String(value));
+
+/**
+ * 쿼리 파라미터를 캐시 키로 변환한다: `<prefix>:<k1>=<v1>&<k2>=<v2>` (키 이름순).
+ * prefix는 그대로 두므로 `styles:list*` 같은 prefix 패턴 무효화와 호환된다.
+ */
 export const buildCacheKey = (prefix: string, params: Record<string, unknown>): string => {
   const sorted = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== null)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}=${v}`)
+    .map(([k, v]) => `${k}=${encodeKeyValue(v)}`)
     .join("&");
   return sorted ? `${prefix}:${sorted}` : prefix;
 };
