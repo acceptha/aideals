@@ -23,6 +23,8 @@ const removeElement = (html: string, pattern: RegExp): string => {
 const PRODUCT_NAME_ELEMENT = /<h3 class="product[^"]*">[\s\S]*?<\/h3>/;
 const BRAND_ELEMENT = /<h2 class="brand">[\s\S]*?<\/h2>/;
 const OFFER_PRICE_ELEMENT = /<span class="offer_price">[\s\S]*?<\/span>\s*<\/span>/;
+/** 판매가 요소 안의 숫자 부분 ("31,146") */
+const OFFER_PRICE_DIGITS = /(<span class="offer_price">\s*)[\d,]+/;
 
 // ─── parseWconceptProductDetail ───
 
@@ -60,6 +62,15 @@ describe("parseWconceptProductDetail", () => {
     const withoutPrice = removeElement(html, OFFER_PRICE_ELEMENT);
 
     expect(parseWconceptProductDetail(withoutPrice)).toBeNull();
+  });
+
+  it("가격 요소에 숫자가 없으면 null을 반환한다", () => {
+    // 실제 fixture의 판매가 숫자만 지운다 (요소와 '원' 단위는 그대로 남는다)
+    const withoutDigits = html.replace(OFFER_PRICE_DIGITS, "$1");
+    if (withoutDigits === html) throw new Error("fixture에서 판매가 숫자를 찾지 못함");
+
+    // 정가(<del>69,600원</del>)나 할인율(55%)을 대신 읽어 가격으로 돌려주면 안 된다
+    expect(parseWconceptProductDetail(withoutDigits)).toBeNull();
   });
 
   it("가격 요소가 없는 HTML이면 null을 반환한다", () => {
