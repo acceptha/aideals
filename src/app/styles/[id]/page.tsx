@@ -12,16 +12,17 @@ import { ProductSortBar } from "@/components/ProductSortBar.client";
 import { getStyleById, getStyleProducts } from "@/lib/data/styles";
 import { DEFAULT_PRODUCT_SORT, GENDER_LABEL, SEASON_LABEL, isProductSort } from "@/lib/domain";
 import { formatPrice } from "@/utils/format";
+import { firstParam, type PageSearchParams } from "@/utils/searchParams";
 
 interface StyleDetailPageProps {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{
-    sort?: string;
-    priceRange?: string;
-  }>;
+  searchParams: Promise<PageSearchParams>;
 }
 
-/** "30000-50000", "200000-" 형태의 가격대를 파싱한다. 숫자가 아니면 해당 경계는 무시한다 */
+/**
+ * "30000-50000", "200000-" 형태의 가격대를 파싱한다. 숫자가 아니면 해당 경계는 무시한다.
+ * 하한은 포함, 상한은 미포함이다 (getStyleProducts 참조)
+ */
 const parsePriceRange = (range: string | null): { minPrice?: number; maxPrice?: number } => {
   if (!range) return {};
   const [minStr = "", maxStr = ""] = range.split("-");
@@ -50,8 +51,10 @@ export const generateMetadata = async ({ params }: StyleDetailPageProps): Promis
 export default async function StyleDetailPage({ params, searchParams }: StyleDetailPageProps) {
   const { id } = await params;
   const query = await searchParams;
-  const sort = query.sort && isProductSort(query.sort) ? query.sort : DEFAULT_PRODUCT_SORT;
-  const priceRange = query.priceRange ?? null;
+  // 같은 키가 반복되면 배열로 오므로 첫 값만 쓴다 (PriceFilter·ProductSortBar가 읽는 값과 같다)
+  const sortParam = firstParam(query.sort);
+  const sort = sortParam && isProductSort(sortParam) ? sortParam : DEFAULT_PRODUCT_SORT;
+  const priceRange = firstParam(query.priceRange) ?? null;
 
   // 스타일과 상품 목록은 동시에 조회한다. 없는 스타일이면 상품 조회는 빈 배열을 돌려주므로 404 판정은 그대로다
   const [style, products] = await Promise.all([

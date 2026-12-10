@@ -185,7 +185,9 @@ const PRODUCT_ORDER_BY: Record<ProductSort, Prisma.SimilarProductOrderByWithRela
 };
 
 interface GetStyleProductsFilter {
+  /** 하한 (포함) */
   minPrice?: number;
+  /** 상한 (미포함). 경계 가격이 두 구간에 동시에 잡히지 않도록 [minPrice, maxPrice)로 본다 */
   maxPrice?: number;
   sort?: ProductSort;
 }
@@ -207,7 +209,7 @@ export const getStyleProducts = (
     representativePrice: {
       gt: 0,
       ...(filter.minPrice !== undefined && { gte: filter.minPrice }),
-      ...(filter.maxPrice !== undefined && { lte: filter.maxPrice }),
+      ...(filter.maxPrice !== undefined && { lt: filter.maxPrice }),
     },
   };
 
