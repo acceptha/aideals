@@ -43,27 +43,47 @@ export const runAdminAction = async (
   name: string,
   fn: () => Promise<void>,
 ): Promise<ActionResult> => {
+  const context = `admin:${name}`;
+  // 로그에는 수행자 id만 남긴다 (이메일·이름은 개인정보라 기록하지 않는다)
+  let userId: string | undefined;
+
   try {
     // 세션 조회도 try 안에서 한다 (DB 장애로 auth()가 던지면 로그를 남기고 일반 메시지로 응답)
     const session = await auth();
+    userId = session?.user?.id;
     if (session?.user?.role !== "admin") {
+      logger.warn("관리자 액션 권한 거부", {
+        context,
+        data: { userId, reason: session?.user ? "not_admin" : "unauthenticated" },
+      });
       return { success: false, error: "권한이 없습니다" };
     }
 
     await fn();
     return { success: true };
   } catch (err) {
+    // 입력 검증 실패는 정상 흐름이므로 로그를 남기지 않는다
     if (err instanceof FormError) {
       return { success: false, error: err.message };
     }
-    if (err instanceof Prisma.PrismaClientKnownRequestError) {
-      const message = PRISMA_ERROR_MESSAGE[err.code];
-      if (message) return { success: false, error: message };
+
+    const prismaCode =
+      err instanceof Prisma.PrismaClientKnownRequestError ? err.code : undefined;
+    const data = {
+      userId,
+      prismaCode,
+      error: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : undefined,
+    };
+
+    // 알려진 DB 제약 위반은 사용자에게 안내 메시지가 나가는 예상 가능한 실패다
+    const known = prismaCode ? PRISMA_ERROR_MESSAGE[prismaCode] : undefined;
+    if (known) {
+      logger.warn("관리자 액션 DB 제약 위반", { context, data });
+      return { success: false, error: known };
     }
-    logger.error("관리자 액션 실패", {
-      context: `admin:${name}`,
-      data: { error: err instanceof Error ? err.message : String(err) },
-    });
+
+    logger.error("관리자 액션 실패", { context, data });
     return { success: false, error: "처리 중 오류가 발생했습니다. 잠시 후 다시 시도하세요" };
   }
 };

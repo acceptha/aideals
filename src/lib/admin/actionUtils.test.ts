@@ -10,8 +10,13 @@ vi.mock("@/lib/auth", () => ({
 
 // ── logger mock ──
 const mockError = vi.fn();
+const mockWarn = vi.fn();
 vi.mock("@/lib/logger", () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: (...args: unknown[]) => mockError(...args) },
+  logger: {
+    info: vi.fn(),
+    warn: (...args: unknown[]) => mockWarn(...args),
+    error: (...args: unknown[]) => mockError(...args),
+  },
 }));
 
 import {
@@ -112,6 +117,91 @@ describe("runAdminAction", () => {
     expect(result.success).toBe(false);
     expect(result.error).not.toContain("10.0.0.1");
     expect(mockError).toHaveBeenCalledOnce();
+  });
+
+  describe("로그", () => {
+    it("실패 로그에 스택, Prisma 에러 코드, 수행자 id를 남긴다", async () => {
+      const result = await runAdminAction("deleteStyle", async () => {
+        throw new Prisma.PrismaClientKnownRequestError("pool timeout", {
+          code: "P2024",
+          clientVersion: "5",
+        });
+      });
+
+      expect(result).toEqual({
+        success: false,
+        error: "처리 중 오류가 발생했습니다. 잠시 후 다시 시도하세요",
+      });
+      expect(mockError).toHaveBeenCalledOnce();
+      const [message, options] = mockError.mock.calls[0];
+      expect(message).toBe("관리자 액션 실패");
+      expect(options.context).toBe("admin:deleteStyle");
+      expect(options.data).toMatchObject({
+        userId: "u1",
+        prismaCode: "P2024",
+        error: "pool timeout",
+      });
+      expect(options.data.stack).toEqual(expect.any(String));
+    });
+
+    it("로그에는 수행자 id만 남기고 이메일·이름은 남기지 않는다", async () => {
+      mockSession = {
+        user: { id: "u1", role: "admin", email: "admin@example.com", name: "홍길동" },
+      };
+
+      await runAdminAction("test", async () => {
+        throw new Error("boom");
+      });
+
+      const logged = JSON.stringify(mockError.mock.calls[0]);
+      expect(logged).toContain("u1");
+      expect(logged).not.toContain("admin@example.com");
+      expect(logged).not.toContain("홍길동");
+    });
+
+    it("권한 거부는 사용자 id와 함께 warn으로 남긴다", async () => {
+      mockSession = { user: { id: "u2", role: "user" } };
+
+      await runAdminAction("deleteStyle", vi.fn());
+
+      expect(mockError).not.toHaveBeenCalled();
+      expect(mockWarn).toHaveBeenCalledOnce();
+      const [message, options] = mockWarn.mock.calls[0];
+      expect(message).toBe("관리자 액션 권한 거부");
+      expect(options.context).toBe("admin:deleteStyle");
+      expect(options.data).toEqual({ userId: "u2", reason: "not_admin" });
+    });
+
+    it("비로그인 거부도 warn으로 남긴다", async () => {
+      mockSession = null;
+
+      await runAdminAction("test", vi.fn());
+
+      expect(mockWarn).toHaveBeenCalledOnce();
+      expect(mockWarn.mock.calls[0][1].data).toEqual({
+        userId: undefined,
+        reason: "unauthenticated",
+      });
+    });
+
+    it("입력 검증 실패는 error도 warn도 남기지 않는다", async () => {
+      await runAdminAction("test", async () => {
+        throw new FormError("가격을(를) 입력하세요");
+      });
+
+      expect(mockError).not.toHaveBeenCalled();
+      expect(mockWarn).not.toHaveBeenCalled();
+    });
+
+    it("알려진 DB 제약 위반은 error가 아니라 warn으로 남긴다", async () => {
+      await runAdminAction("deleteCategory", async () => {
+        throw new Prisma.PrismaClientKnownRequestError("fk", { code: "P2003", clientVersion: "5" });
+      });
+
+      expect(mockError).not.toHaveBeenCalled();
+      expect(mockWarn).toHaveBeenCalledOnce();
+      expect(mockWarn.mock.calls[0][1].data).toMatchObject({ userId: "u1", prismaCode: "P2003" });
+    });
   });
 });
 
