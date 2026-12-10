@@ -1,12 +1,9 @@
 /**
  * W컨셉 HTML 파서 (Cheerio 기반)
  *
- * W컨셉 상품 목록/상세 페이지의 HTML을 파싱하여
- * ScrapedProduct 형태로 변환한다.
+ * W컨셉 상품 상세 페이지의 HTML을 파싱하여 ScrapedProduct 형태로 변환한다.
  *
- * 검증 상태 (2026-12-10):
- * - 상세 파서: 실제 응답으로 검증됨. fixture도 실제 응답 발췌본이다.
- * - 목록 파서: 미검증 · 크롤러에서 미사용. fixture는 손으로 만든 샘플이다.
+ * 검증 상태 (2026-12-10): 실제 응답으로 검증됨. fixture도 실제 응답 발췌본이다.
  *
  * ⚠️ 외부 사이트의 HTML 구조가 변경되면 실제 응답으로 fixture를 교체하고 파서를 맞춘다.
  */
@@ -14,43 +11,6 @@
 import * as cheerio from "cheerio";
 import type { PlatformScraper, ScrapedProduct } from "@/types/scraper";
 import { parsePrice } from "./utils";
-
-/** 상대 경로를 절대 URL로 변환 */
-const toAbsoluteUrl = (url: string): string =>
-  url.startsWith("http") ? url : `https://www.wconcept.co.kr${url}`;
-
-/** W컨셉 상품 목록 HTML에서 개별 상품을 추출 */
-export const parseWconceptProductList = (html: string): ScrapedProduct[] => {
-  const $ = cheerio.load(html);
-  const products: ScrapedProduct[] = [];
-
-  $(".product-list__item").each((_, el) => {
-    const $item = $(el);
-
-    const productName = $item.find(".product-list__name").text().trim();
-    const brandName = $item.find(".product-list__brand").text().trim();
-    const priceStr = $item.find(".product-list__price").text().trim();
-    const imageUrl = $item.find(".product-list__img").attr("src") ?? "";
-    const productUrl = $item.find(".product-list__link").attr("href") ?? "";
-
-    const isSoldOut =
-      $item.hasClass("product-list__item--soldout") ||
-      $item.find(".product-list__badge-soldout").length > 0;
-
-    if (productName && brandName && priceStr) {
-      products.push({
-        productName,
-        brandName,
-        price: parsePrice(priceStr),
-        imageUrl,
-        productUrl: productUrl ? toAbsoluteUrl(productUrl) : "",
-        inStock: !isSoldOut,
-      });
-    }
-  });
-
-  return products;
-};
 
 /**
  * W컨셉 상품 상세 페이지 HTML에서 상품 정보 추출.
@@ -93,6 +53,5 @@ export const parseWconceptProductDetail = (
 export const wconceptScraper: PlatformScraper = {
   platform: "wconcept",
   displayName: "W컨셉",
-  parseProductList: parseWconceptProductList,
   parseProductDetail: parseWconceptProductDetail,
 };

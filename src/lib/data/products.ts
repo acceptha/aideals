@@ -85,3 +85,25 @@ export const getProductLinks = async (
     oldestCheckedAt: new Date(oldestMs).toISOString(),
   };
 };
+
+/**
+ * SimilarProduct의 representativePrice를 재고 있는 PurchaseLink 최저가로 맞춘다.
+ * 재고 있는 링크가 없으면 0 (목록·검색에서 제외됨).
+ * 구매처가 바뀌는 모든 경로(크롤러, 관리자 CUD)에서 호출해 대표가격의 기준을 하나로 유지한다.
+ *
+ * @returns 상품이 속한 스타일 id (캐시 무효화용)
+ */
+export const syncRepresentativePrice = async (productId: string): Promise<string> => {
+  const cheapest = await prisma.purchaseLink.findFirst({
+    where: { productId, inStock: true },
+    select: { price: true },
+    orderBy: { price: "asc" },
+  });
+
+  const product = await prisma.similarProduct.update({
+    where: { id: productId },
+    data: { representativePrice: cheapest?.price ?? 0 },
+    select: { styleId: true },
+  });
+  return product.styleId;
+};

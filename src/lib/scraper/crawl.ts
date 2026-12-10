@@ -17,6 +17,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { invalidateCache } from "@/lib/cache";
+import { syncRepresentativePrice } from "@/lib/data/products";
 import { logger } from "@/lib/logger";
 import { AppError } from "@/lib/api/errors";
 import type { ErrorCode } from "@/lib/api/errorCodes";
@@ -85,6 +86,13 @@ const FETCH_TIMEOUT_MS = 10_000;
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 같은 사이트를 가리키는 platformName 표기("w컨셉", "wconcept")를 하나의 키로 묶는다.
+ * 요청 간격과 연속 실패 횟수는 사이트 단위로 관리해야 하기 때문이다.
+ */
+const platformKey = (platformName: string): string =>
+  getScraperByPlatform(platformName)?.platform ?? platformName.trim().toLowerCase();
+
 const toMessage = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
@@ -112,7 +120,7 @@ const trackFailure = (
   link: LinkRow,
   errorMessage: string,
 ): void => {
-  const key = link.platformName.toLowerCase();
+  const key = platformKey(link.platformName);
   const count = (counter.get(key) ?? 0) + 1;
   counter.set(key, count);
 
@@ -229,7 +237,7 @@ export const crawlLink = async (
   }
 
   // 성공 — 연속 실패 카운터 리셋
-  failureCounter.set(link.platformName.toLowerCase(), 0);
+  failureCounter.set(platformKey(link.platformName), 0);
 
   return {
     linkId: link.id,
@@ -240,27 +248,6 @@ export const crawlLink = async (
     newPrice: parsed.price,
     changed: parsed.price !== link.price || parsed.inStock !== link.inStock,
   };
-};
-
-/**
- * SimilarProduct의 representativePrice를 재고 있는 PurchaseLink 최저가로 갱신한다.
- * 재고 있는 링크가 없으면 0 (목록에서 제외됨).
- *
- * @returns 상품이 속한 스타일 id (캐시 무효화용)
- */
-export const updateRepresentativePrice = async (productId: string): Promise<string> => {
-  const cheapest = await prisma.purchaseLink.findFirst({
-    where: { productId, inStock: true },
-    select: { price: true },
-    orderBy: { price: "asc" },
-  });
-
-  const product = await prisma.similarProduct.update({
-    where: { id: productId },
-    data: { representativePrice: cheapest?.price ?? 0 },
-    select: { styleId: true },
-  });
-  return product.styleId;
 };
 
 /**
@@ -283,7 +270,7 @@ const crawlPlatformGroup = async (
       results.push(failure(link, "시간 제한으로 이번 실행에서 건너뜀"));
       continue;
     }
-    const failures = failureCounter.get(link.platformName.toLowerCase()) ?? 0;
+    const failures = failureCounter.get(platformKey(link.platformName)) ?? 0;
     if (failures >= CONSECUTIVE_FAILURE_THRESHOLD) {
       results.push(failure(link, `${link.platformName} 연속 실패로 이번 실행에서 건너뜀`));
       continue;
@@ -305,7 +292,7 @@ const applyPriceChanges = async (productIds: Set<string>): Promise<void> => {
 
   for (const productId of productIds) {
     try {
-      styleIds.add(await updateRepresentativePrice(productId));
+      styleIds.add(await syncRepresentativePrice(productId));
       await invalidateCache(`product:${productId}*`);
     } catch (err) {
       logger.error("대표가격 갱신 실패", {
@@ -370,7 +357,7 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
       skippedResults.push(failure(link, `상품 상세가 아닌 검색 페이지 URL: ${link.productUrl}`));
       continue;
     }
-    const key = link.platformName.toLowerCase();
+    const key = platformKey(link.platformName);
     platformGroups.set(key, [...(platformGroups.get(key) ?? []), link]);
   }
 

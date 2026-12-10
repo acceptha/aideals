@@ -14,8 +14,11 @@ export interface ScrapedProduct {
   inStock: boolean;
 }
 
-/** 크롤러가 지원하는 플랫폼 */
-export type ScraperPlatform = "musinsa" | "cm29" | "wconcept";
+/**
+ * 크롤러가 지원하는 플랫폼.
+ * 실제 응답으로 파서를 검증한 플랫폼만 추가한다 (docs/crawler.md).
+ */
+export type ScraperPlatform = "wconcept";
 
 /** 플랫폼별 크롤러 인터페이스 */
 export interface PlatformScraper {
@@ -23,8 +26,6 @@ export interface PlatformScraper {
   platform: ScraperPlatform;
   /** 플랫폼 표시 이름 */
   displayName: string;
-  /** HTML 문자열로부터 상품 정보를 파싱 */
-  parseProductList(html: string): ScrapedProduct[];
-  /** 단일 상품 상세 페이지 HTML에서 상품 정보 파싱 */
+  /** 단일 상품 상세 페이지 HTML에서 상품 정보 파싱. 필수 필드를 읽지 못하면 null */
   parseProductDetail(html: string): ScrapedProduct | null;
 }
