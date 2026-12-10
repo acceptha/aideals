@@ -9,7 +9,7 @@ interface ErrorProps {
 
 export default function StylesError({ error, reset }: ErrorProps) {
   // 운영에서는 서버 에러 메시지가 가려진 영문 문구로 오므로 화면에는 고정 문구만 보여준다.
-  // digest는 서버 로그와 대조할 수 있도록 콘솔에 남긴다.
+  // digest는 서버 로그(instrumentation.ts의 onRequestError)와 대조할 수 있도록 화면과 콘솔에 남긴다.
   useEffect(() => {
     console.error(error);
   }, [error]);
@@ -24,6 +24,9 @@ export default function StylesError({ error, reset }: ErrorProps) {
       >
         다시 시도
       </button>
+      {error.digest && (
+        <p className="text-xs text-gray-400">오류 코드: {error.digest}</p>
+      )}
     </div>
   );
 }
