@@ -16,19 +16,34 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
   const start = Date.now();
   const { id } = await ctx.params;
 
-  const category = await getCategoryById(id);
+  // 카테고리 확인과 스타일 조회는 서로 독립이라 동시에 보낸다
+  const categoryPromise = getCategoryById(id);
+
+  let params: GetCategoryStylesParams;
+  try {
+    params = parseQueryParams<GetCategoryStylesParams>(req, {
+      gender: { type: "string", enum: [...GENDERS] },
+      color: { type: "string" },
+      page: { type: "number", default: 1, min: 1 },
+      limit: { type: "number", default: 20, min: 1, max: 100 },
+    });
+  } catch (err) {
+    // 없는 카테고리는 쿼리 검증 오류보다 404가 우선한다 (순차 조회하던 때와 같은 응답)
+    if (!(await categoryPromise)) {
+      throw new NotFoundError("카테고리", "CATEGORY_NOT_FOUND");
+    }
+    throw err;
+  }
+
+  // 없는 카테고리면 스타일 조회는 빈 결과를 돌려줄 뿐 실패하지 않는다
+  const [category, stylesPage] = await Promise.all([
+    categoryPromise,
+    getStylesPage({ ...params, categoryId: id }),
+  ]);
   if (!category) {
     throw new NotFoundError("카테고리", "CATEGORY_NOT_FOUND");
   }
-
-  const params = parseQueryParams<GetCategoryStylesParams>(req, {
-    gender: { type: "string", enum: [...GENDERS] },
-    color: { type: "string" },
-    page: { type: "number", default: 1, min: 1 },
-    limit: { type: "number", default: 20, min: 1, max: 100 },
-  });
-
-  const { styles, total } = await getStylesPage({ ...params, categoryId: id });
+  const { styles, total } = stylesPage;
 
   logger.info("카테고리별 스타일 조회", {
     context: "api:categories:styles",

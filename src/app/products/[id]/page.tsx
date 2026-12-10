@@ -33,12 +33,14 @@ export const generateMetadata = async ({ params }: ProductDetailPageProps): Prom
 export default async function ProductDetailPage({ params }: ProductDetailPageProps) {
   const { id } = await params;
 
-  const product = await loadProduct(id);
+  // 상품과 구매처는 동시에 조회한다. 없는 상품이면 구매처 조회는 빈 목록을 돌려주므로 404 판정은 그대로다
+  const [product, { links, stale }] = await Promise.all([
+    loadProduct(id),
+    getProductLinks(id, "price"),
+  ]);
   if (!product) {
     notFound();
   }
-
-  const { links, stale } = await getProductLinks(id, "price");
 
   const scorePercent = Math.round(product.similarityScore * 100);
 

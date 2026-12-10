@@ -25,20 +25,18 @@ export default async function StylesPage({ searchParams }: StylesPageProps) {
   const gender = params.gender && isGender(params.gender) ? params.gender : undefined;
   const page = parsePageParam(params.page);
 
-  // 카테고리명 조회
-  let title = "전체 스타일";
-  if (categoryId) {
-    const category = await getCategoryById(categoryId);
-    if (category) title = category.name;
-  }
-
-  const { styles, total } = await getStylesPage({
-    categoryId,
-    gender,
-    color,
-    page,
-    limit: PAGE_SIZE,
-  });
+  // 카테고리명과 스타일 목록은 서로 독립이라 동시에 조회한다
+  const [category, { styles, total }] = await Promise.all([
+    categoryId ? getCategoryById(categoryId) : null,
+    getStylesPage({
+      categoryId,
+      gender,
+      color,
+      page,
+      limit: PAGE_SIZE,
+    }),
+  ]);
+  const title = category?.name ?? "전체 스타일";
 
   // 범위를 벗어난 page로 들어와도 페이지네이션이 마지막 페이지를 가리키도록 보정
   const totalPages = getTotalPages(total, PAGE_SIZE);
