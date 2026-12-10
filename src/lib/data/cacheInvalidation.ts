@@ -15,7 +15,7 @@
 //   search:<params>                       search.ts searchAll (스타일·상품을 모두 담는다)
 
 import { invalidateCache } from "@/lib/cache";
-import { syncRepresentativePrice } from "@/lib/data/products";
+import { syncRepresentativePriceDetailed } from "@/lib/data/products";
 
 /** 여러 상품의 대표가격 갱신 중 실패한 건 */
 export interface PricingRefreshFailure {
@@ -80,16 +80,29 @@ export const invalidateProduct = (productId: string, styleId: string): Promise<v
  * 스타일별 유사 상품 목록은 스타일당 한 번, 검색은 전체에서 한 번만 무효화한다.
  * (관리자 구매처 CUD는 구매처 쓰기와 대표가격 갱신을 한 트랜잭션으로 묶어야 하므로
  *  admin.ts에서 직접 처리하고, 커밋 후 invalidateProduct를 호출한다)
+ *
+ * @param productIds - 대표가격을 다시 계산할 상품. 전부 동기화한다
+ * @param linkChangedProductIds - 구매처 데이터(가격·재고)가 바뀐 상품. 넘기면 이 집합에 있거나
+ *   동기화로 대표가격이 실제로 바뀐 상품만 캐시를 무효화한다 (바뀐 게 없는 상품의 캐시는 그대로 둔다).
+ *   생략하면 동기화한 상품 전부를 무효화한다
  */
 export const refreshProductsPricing = async (
   productIds: Iterable<string>,
+  linkChangedProductIds?: ReadonlySet<string>,
 ): Promise<PricingRefreshFailure[]> => {
   const failures: PricingRefreshFailure[] = [];
   const styleIds = new Set<string>();
 
   for (const productId of productIds) {
     try {
-      styleIds.add(await syncRepresentativePrice(productId));
+      const { styleId, priceChanged } = await syncRepresentativePriceDetailed(productId);
+      const unchanged =
+        linkChangedProductIds !== undefined &&
+        !linkChangedProductIds.has(productId) &&
+        !priceChanged;
+      if (unchanged) continue;
+
+      styleIds.add(styleId);
       await invalidateCache(CACHE_PATTERNS.product(productId));
     } catch (err) {
       failures.push({

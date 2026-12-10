@@ -9,8 +9,11 @@ vi.mock("@/lib/cache", () => ({
 // ── products mock ──
 const mockSyncRepresentativePrice = vi.fn();
 vi.mock("@/lib/data/products", () => ({
-  syncRepresentativePrice: (...args: unknown[]) => mockSyncRepresentativePrice(...args),
+  syncRepresentativePriceDetailed: (...args: unknown[]) => mockSyncRepresentativePrice(...args),
 }));
+
+/** 동기화 결과 (기본: 대표가격 변경 없음) */
+const synced = (styleId: string, priceChanged = false) => ({ styleId, priceChanged });
 
 import {
   invalidateCategory,
@@ -27,7 +30,7 @@ const invalidatedPatterns = (): string[] =>
 beforeEach(() => {
   vi.clearAllMocks();
   mockInvalidateCache.mockResolvedValue(undefined);
-  mockSyncRepresentativePrice.mockResolvedValue("style-1");
+  mockSyncRepresentativePrice.mockResolvedValue(synced("style-1"));
 });
 
 describe("invalidateSearch", () => {
@@ -81,9 +84,9 @@ describe("invalidateProduct", () => {
 describe("refreshProductsPricing", () => {
   it("스타일 목록은 스타일당 한 번, 검색은 전체에서 한 번만 무효화한다", async () => {
     mockSyncRepresentativePrice
-      .mockResolvedValueOnce("style-1")
-      .mockResolvedValueOnce("style-1")
-      .mockResolvedValueOnce("style-2");
+      .mockResolvedValueOnce(synced("style-1"))
+      .mockResolvedValueOnce(synced("style-1"))
+      .mockResolvedValueOnce(synced("style-2"));
 
     const failures = await refreshProductsPricing(["prod-1", "prod-2", "prod-3"]);
 
@@ -101,7 +104,7 @@ describe("refreshProductsPricing", () => {
   it("한 상품이 실패해도 나머지를 처리하고 실패 목록을 반환한다", async () => {
     mockSyncRepresentativePrice
       .mockRejectedValueOnce(new Error("DB 오류"))
-      .mockResolvedValueOnce("style-2");
+      .mockResolvedValueOnce(synced("style-2"));
 
     const failures = await refreshProductsPricing(new Set(["prod-1", "prod-2"]));
 
@@ -111,6 +114,41 @@ describe("refreshProductsPricing", () => {
       "search:*",
       "style:style-2:products*",
     ]);
+  });
+
+  it("구매처가 바뀐 상품 집합을 넘기면 그 상품과 대표가격이 바뀐 상품만 무효화하고, 동기화는 전부 한다", async () => {
+    mockSyncRepresentativePrice
+      .mockResolvedValueOnce(synced("style-1"))
+      .mockResolvedValueOnce(synced("style-2", true))
+      .mockResolvedValueOnce(synced("style-3"));
+
+    const failures = await refreshProductsPricing(
+      ["prod-1", "prod-2", "prod-3"],
+      new Set(["prod-1"]),
+    );
+
+    expect(failures).toEqual([]);
+    expect(mockSyncRepresentativePrice.mock.calls.map(([id]) => id)).toEqual([
+      "prod-1",
+      "prod-2",
+      "prod-3",
+    ]);
+    // prod-1: 구매처 변경, prod-2: 대표가격만 변경(이전 실행에서 어긋난 상품), prod-3: 변경 없음
+    expect(invalidatedPatterns()).toEqual([
+      "product:prod-1*",
+      "product:prod-2*",
+      "search:*",
+      "style:style-1:products*",
+      "style:style-2:products*",
+    ]);
+  });
+
+  it("구매처도 대표가격도 바뀌지 않았으면 동기화만 하고 아무것도 무효화하지 않는다", async () => {
+    const failures = await refreshProductsPricing(["prod-1", "prod-2"], new Set());
+
+    expect(failures).toEqual([]);
+    expect(mockSyncRepresentativePrice).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateCache).not.toHaveBeenCalled();
   });
 
   it("대상이 없거나 전부 실패하면 아무것도 무효화하지 않는다", async () => {

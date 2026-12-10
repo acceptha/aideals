@@ -224,13 +224,22 @@ const writeLinkAndSyncPrice = async <T extends { productId: string }>(
   return link;
 };
 
+/** 생성 시 lastCheckedAt은 스키마 기본값(now())으로 채워지므로 따로 넣지 않는다 */
 export const createLink = (data: Prisma.PurchaseLinkUncheckedCreateInput) =>
   writeLinkAndSyncPrice((tx) => tx.purchaseLink.create({ data }));
 
+/**
+ * 관리자가 구매처를 저장하면 그 시점에 가격을 직접 확인한 것으로 보고 lastCheckedAt을 갱신한다.
+ * 크롤링되지 않는 플랫폼(무신사·29CM 등)은 이 경로가 유일한 가격 확인 수단이라,
+ * 갱신하지 않으면 스테일 경고(PRICE_DATA_STALE)를 해제할 방법이 없다.
+ */
 export const updateLink = (
   id: string,
   data: Prisma.PurchaseLinkUncheckedUpdateInput,
-) => writeLinkAndSyncPrice((tx) => tx.purchaseLink.update({ where: { id }, data }));
+) =>
+  writeLinkAndSyncPrice((tx) =>
+    tx.purchaseLink.update({ where: { id }, data: { ...data, lastCheckedAt: new Date() } }),
+  );
 
 export const deleteLink = (id: string) =>
   writeLinkAndSyncPrice((tx) =>

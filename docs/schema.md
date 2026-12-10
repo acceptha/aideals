@@ -27,8 +27,8 @@ Category ──1:N──▶ CelebStyle ──1:N──▶ SimilarProduct ──1
 - CelebStyle 출처 메타데이터(`sourceUrl`, `photographer`, `sourceName`, `licenseType`)는 모두 nullable. `photographer`와 `sourceName`이 둘 다 있을 때만 스타일 상세에 "Photo: 작가 / 소스"로 표기
 - User `role` 허용 값: `"user"`(기본) | `"admin"`. 관리자 지정은 `npm run set-admin`
 - PurchaseLink `productUrl`이 검색 결과 페이지(`/search`, `searchResult`)면 크롤러가 가격을 갱신하지 않는다 (`isSearchPageUrl`)
-- PurchaseLink `lastCheckedAt`은 **가격을 실제로 확인한 시각**(스테일 경고 기준), `lastAttemptedAt`은 크롤러가 **시도한 시각**(성공 여부 무관, 배치 순환용)이다
-- SimilarProduct `representativePrice`는 재고 있는 구매처의 최저가. 크롤러와 관리자 구매처 추가·수정·삭제가 모두 `syncRepresentativePrice`로 다시 계산한다 (구매처가 아직 없는 상품만 폼 입력값을 쓴다). 재고 있는 구매처가 없으면 0이고, 0인 상품은 목록·검색에 노출되지 않는다
+- PurchaseLink `lastCheckedAt`은 **가격을 실제로 확인한 시각**(스테일 경고 기준)으로, 크롤러가 가격을 읽었을 때와 관리자가 구매처를 추가·수정했을 때 갱신된다. `lastAttemptedAt`은 크롤러가 **시도한 시각**(성공 여부 무관, 배치 순환용)이다
+- SimilarProduct `representativePrice`는 재고 있는 구매처의 최저가. 크롤러, 관리자 구매처 추가·수정·삭제, 시드(`prisma/seed.ts`)가 모두 `syncRepresentativePrice`로 다시 계산한다 (구매처가 아직 없는 상품만 폼·시드 입력값을 쓴다). 크롤러는 링크 변경 여부와 무관하게 크롤링에 성공한 상품을 매번 다시 맞춘다. 재고 있는 구매처가 없으면 0이고, 0인 상품은 목록·검색에 노출되지 않는다
 - 허용값(gender, season 등)은 DB 제약이 아니라 쓰기 경로에서 검증한다. 목록은 `src/lib/domain.ts`
 - 관리자 입력 URL(`imageUrl`, `productImageUrl`, `productUrl`, `platformLogoUrl`, `sourceUrl`)은 http(s)만 허용
 

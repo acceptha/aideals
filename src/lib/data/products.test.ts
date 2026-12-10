@@ -29,7 +29,7 @@ vi.mock("@/lib/cache", () => ({
   buildCacheKey: vi.fn(),
 }));
 
-import { syncRepresentativePrice } from "./products";
+import { syncRepresentativePrice, syncRepresentativePriceDetailed } from "./products";
 
 /** 태그드 템플릿 호출에서 SQL 본문(공백 정리)과 바인딩 값을 꺼낸다 */
 const statementOf = (mock: ReturnType<typeof vi.fn>, callIndex = 0) => {
@@ -50,6 +50,52 @@ beforeEach(() => {
   mockTxQueryRaw.mockResolvedValue([{ styleId: "style-1" }]);
 });
 
+describe("syncRepresentativePriceDetailed", () => {
+  it("갱신 전 대표가격과 갱신 후 값이 다르면 priceChanged가 true다", async () => {
+    mockTxQueryRaw
+      .mockResolvedValueOnce([{ previousPrice: 189000 }])
+      .mockResolvedValueOnce([{ styleId: "style-1", price: 179000 }]);
+
+    const result = await syncRepresentativePriceDetailed("prod-1");
+
+    expect(result).toEqual({ styleId: "style-1", priceChanged: true });
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("갱신 전후 대표가격이 같으면 priceChanged가 false다", async () => {
+    mockTxQueryRaw
+      .mockResolvedValueOnce([{ previousPrice: 179000 }])
+      .mockResolvedValueOnce([{ styleId: "style-1", price: 179000 }]);
+
+    const result = await syncRepresentativePriceDetailed("prod-1");
+
+    expect(result).toEqual({ styleId: "style-1", priceChanged: false });
+  });
+
+  it("재고 있는 구매처가 모두 사라져 0이 되는 것도 변경으로 본다", async () => {
+    mockTxQueryRaw
+      .mockResolvedValueOnce([{ previousPrice: 179000 }])
+      .mockResolvedValueOnce([{ styleId: "style-1", price: 0 }]);
+
+    const result = await syncRepresentativePriceDetailed("prod-1");
+
+    expect(result.priceChanged).toBe(true);
+  });
+
+  it("트랜잭션 클라이언트를 넘기면 새 트랜잭션을 열지 않는다", async () => {
+    const txQueryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([{ previousPrice: 1000 }])
+      .mockResolvedValueOnce([{ styleId: "style-tx", price: 2000 }]);
+    const tx = { $queryRaw: txQueryRaw } as unknown as Prisma.TransactionClient;
+
+    const result = await syncRepresentativePriceDetailed("prod-1", tx);
+
+    expect(result).toEqual({ styleId: "style-tx", priceChanged: true });
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+});
+
 describe("syncRepresentativePrice", () => {
   it("클라이언트를 생략하면 자체 트랜잭션 안에서 잠금과 갱신을 실행하고 스타일 id를 반환한다", async () => {
     const styleId = await syncRepresentativePrice("prod-1");
@@ -68,7 +114,9 @@ describe("syncRepresentativePrice", () => {
     await syncRepresentativePrice("prod-1");
 
     const lock = statementOf(mockTxQueryRaw, 0);
-    expect(lock.sql).toBe('SELECT "id" FROM "similar_products" WHERE "id" = ? FOR UPDATE');
+    expect(lock.sql).toBe(
+      'SELECT "representative_price" AS "previousPrice" FROM "similar_products" WHERE "id" = ? FOR UPDATE',
+    );
     expect(lock.values).toEqual(["prod-1"]);
     expect(lock.sql).not.toContain("prod-1");
 
@@ -76,7 +124,7 @@ describe("syncRepresentativePrice", () => {
     expect(sql).toBe(
       'UPDATE "similar_products" SET "representative_price" = COALESCE( ' +
         '( SELECT MIN("price") FROM "purchase_links" WHERE "product_id" = ? AND "in_stock" ), 0 ) ' +
-        'WHERE "id" = ? RETURNING "style_id" AS "styleId"',
+        'WHERE "id" = ? RETURNING "style_id" AS "styleId", "representative_price" AS "price"',
     );
     expect(values).toEqual(["prod-1", "prod-1"]);
     expect(sql).not.toContain("prod-1");
@@ -106,7 +154,7 @@ describe("syncRepresentativePrice", () => {
 
     expect(styleId).toBe("style-tx");
     expect(txQueryRaw).toHaveBeenCalledTimes(2);
-    expect(statementOf(txQueryRaw, 0).sql).toMatch(/^SELECT "id" FROM "similar_products" .* FOR UPDATE$/);
+    expect(statementOf(txQueryRaw, 0).sql).toMatch(/^SELECT "representative_price" AS "previousPrice" FROM "similar_products" .* FOR UPDATE$/);
     expect(statementOf(txQueryRaw, 0).values).toEqual(["prod-1"]);
     expect(statementOf(txQueryRaw, 1).sql).toMatch(/^UPDATE "similar_products" /);
     expect(statementOf(txQueryRaw, 1).values).toEqual(["prod-1", "prod-1"]);
