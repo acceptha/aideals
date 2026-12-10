@@ -7,6 +7,10 @@
 //
 // 응답: { data: { url, publicId, width, height, format, bytes } }
 //
+// 형식 검증: 클라이언트가 선언한 file.type은 믿지 않는다. 파일 앞부분 바이트(매직 넘버)로
+// 실제 형식을 판별해 JPEG/PNG/WebP/AVIF가 아니면 거부하고(SVG·HTML 등),
+// Cloudinary에도 allowed_formats를 넘겨 한 번 더 막는다.
+//
 // 메모리: req.formData()는 요청 본문 전체를 메모리에 올린다 (요청 자체는 스트리밍되지 않는다).
 // 그래서 본문을 읽기 전에 Content-Length로 먼저 거르고, 읽은 뒤에는
 // file.stream() → Readable.fromWeb() → upload_stream으로 넘겨
@@ -18,17 +22,32 @@ import { withErrorHandler } from "@/lib/api/withErrorHandler";
 import { AppError, ValidationError } from "@/lib/api/errors";
 import { hasValidCronSecret } from "@/lib/api/cronAuth";
 import { requireAdmin } from "@/lib/api/requireAdmin";
+import {
+  CLOUDINARY_FORMAT,
+  IMAGE_SNIFF_BYTES,
+  detectImageType,
+  type SniffedImageType,
+} from "@/lib/api/imageSniff";
 import { cloudinary } from "@/lib/cloudinary";
 import { IMAGE_FOLDERS, isImageFolder } from "@/lib/domain";
 import { logger } from "@/lib/logger";
 import type { UploadApiResponse, UploadApiErrorResponse } from "cloudinary";
 
-const ALLOWED_TYPES = new Set([
+const ALLOWED_MIME_TYPES: readonly SniffedImageType[] = [
   "image/jpeg",
   "image/png",
   "image/webp",
   "image/avif",
-]);
+];
+const ALLOWED_TYPES = new Set<string>(ALLOWED_MIME_TYPES);
+
+// Cloudinary `allowed_formats` — 위 허용 목록과 같은 형식만 받는다 (2차 방어).
+// Cloudinary가 판별한 형식이 목록에 없으면 업로드가 실패한다.
+const ALLOWED_FORMATS = ALLOWED_MIME_TYPES.map((type) => CLOUDINARY_FORMAT[type]);
+
+// 태그 개수·길이 제한 (Cloudinary 태그 한도는 255자)
+const MAX_TAGS = 20;
+const MAX_TAG_LENGTH = 100;
 
 // 주의: Vercel은 함수 요청 본문이 4.5MB를 넘으면 함수 실행 전에 413(FUNCTION_PAYLOAD_TOO_LARGE)로
 // 거부한다. 따라서 Vercel 운영 환경에서는 이 10MB 한도에 도달할 수 없고 실질 한도는 약 4.5MB다.
@@ -91,6 +110,17 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
     );
   }
 
+  // 선언된 타입이 아니라 실제 바이트로 형식을 확인한다 (앞부분 몇십 바이트만 읽는다)
+  const head = new Uint8Array(await file.slice(0, IMAGE_SNIFF_BYTES).arrayBuffer());
+  const detectedType = detectImageType(head);
+  if (!detectedType || !ALLOWED_TYPES.has(detectedType)) {
+    throw new ValidationError(
+      "파일 내용이 허용된 이미지 형식이 아닙니다",
+      "UPLOAD_INVALID_TYPE",
+      { allowed: [...ALLOWED_TYPES], declared: file.type, detected: detectedType },
+    );
+  }
+
   const folder = formData.get("folder")?.toString() ?? "styles";
   if (!isImageFolder(folder)) {
     throw new ValidationError(
@@ -102,6 +132,20 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
 
   const tagsRaw = formData.get("tags")?.toString();
   const tags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : [];
+  if (tags.length > MAX_TAGS) {
+    throw new ValidationError(
+      `태그는 ${MAX_TAGS}개 이하여야 합니다`,
+      "INVALID_FILTER_VALUE",
+      { field: "tags", maxItems: MAX_TAGS, received: tags.length },
+    );
+  }
+  if (tags.some((tag) => tag.length > MAX_TAG_LENGTH)) {
+    throw new ValidationError(
+      `태그는 각각 ${MAX_TAG_LENGTH}자 이하여야 합니다`,
+      "INVALID_FILTER_VALUE",
+      { field: "tags", maxItemLength: MAX_TAG_LENGTH },
+    );
+  }
 
   // --- Cloudinary로는 스트림으로 전송: ArrayBuffer/Buffer/base64 추가 복사 없음 ---
   // file.stream() → Web ReadableStream
@@ -125,6 +169,7 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
         folder: `aideals/${folder}`,
         tags,
         resource_type: "image",
+        allowed_formats: ALLOWED_FORMATS,
         overwrite: false,
         unique_filename: true,
         timeout: CLOUDINARY_TIMEOUT_MS,
