@@ -1,9 +1,25 @@
 # HANDOFF — 프로젝트 진행 상태
 
 > **작성일:** 2026-03-18
-> **최종 수정:** 2026-10-20
+> **최종 수정:** 2026-12-10
 > **현재 단계:** Phase 1~4 완료 + 운영 환경 복구 (https://aideals-ten.vercel.app)
 > **목표:** 카테고리 선택 → 셀럽 스타일 탐색 → 유사 상품 비교 → 구매처 확인 전체 플로우 완성
+
+---
+
+## 2026-12-10 변경 (코드 리뷰 반영)
+
+> ⚠️ **운영 반영 전 필수**: 마이그레이션 2개(`20261210000000_add_fk_indexes`, `20261210000100_add_link_last_attempted_at`)가 추가됐다. 로컬 DB에는 적용했고 **운영 Supabase에는 아직 적용하지 않았다.** 코드가 `last_attempted_at` 컬럼을 사용하므로, 배포 전에 Supabase URL을 지정해 `npx prisma migrate deploy`를 실행해야 한다.
+
+| 영역 | 변경 |
+|------|------|
+| 크롤러 | 실제 사이트 확인 결과 무신사·29CM은 서버 요청이 403으로 차단되고, W컨셉 파서는 실제 HTML과 맞지 않았다. W컨셉 상세 파서를 실제 응답 기준으로 재작성. Cron은 60건·40초 배치로 전환, 플랫폼 3회 연속 실패 시 중단, 품절 전환 시에도 대표가격 재계산. 상세: `docs/crawler.md` |
+| 성능 | FK 인덱스 추가. 스타일 목록을 DB 페이지네이션으로 전환(`getStylesPage`). 검색 쿼리 병렬화 |
+| 타입 | data 계층 반환값을 직렬화된 형태(날짜 = ISO 문자열)로 통일 — 캐시 히트/미스의 형태가 같아졌다 |
+| 관리자 | Server Action을 `runAdminAction` + FormData 리더로 재작성. 0 입력 가능, 숫자·URL·허용값 검증, DB 에러 구분 |
+| UI | FilterBar가 URL 쿼리를 기준으로 동작 (스토어·zustand 제거). 최저가 배지는 재고 있는 링크만 대상 |
+| 중복 제거 | `src/lib/domain.ts`(허용값·라벨), `src/utils/format.ts`, `src/utils/season.ts`, `requireAdmin`, `hasValidCronSecret` |
+| 자동화 | `npm test`·`npm run typecheck` 스크립트, GitHub Actions CI, 훅을 `.githooks/`로 버전 관리 (`npm run hooks:install`) |
 
 ---
 
@@ -51,7 +67,7 @@
 | 환경변수 검증 스크립트 | `scripts/validate-env.ts` |
 | Prisma 싱글턴 | `src/lib/prisma.ts` |
 | 구조화 로거 | `src/lib/logger.ts` |
-| 커밋 훅 (commit-msg + pre-commit) | `.git/hooks/` |
+| 커밋 훅 (commit-msg + pre-commit) | `.githooks/` (`npm run hooks:install`) |
 | vitest 설치 | `package.json` devDependencies |
 | Upstash Redis 싱글턴 (없으면 캐시 스킵, 재시도 1회) | `src/lib/redis.ts` |
 | 캐시 유틸 (withCache, buildCacheKey, invalidateCache, CACHE_TTL) + Redis 장애 시 30초 서킷 브레이커 | `src/lib/cache.ts` |
@@ -88,7 +104,7 @@
 | 모듈 | 함수 | 캐시 TTL | 파일 |
 |------|------|----------|------|
 | categories | `getCategories()`, `getCategoryById(id)` | CATEGORY (24h) | `src/lib/data/categories.ts` |
-| styles | `getStylesWithCount(filter)`, `getStyleById(id)`, `getStyleProducts(styleId, filter)` | LIST (5m) / STYLE_DETAIL (10m) | `src/lib/data/styles.ts` |
+| styles | `getStylesPage(params)`, `getStyleById(id)`, `getStyleProducts(styleId, filter)` | LIST (5m) / STYLE_DETAIL (10m) | `src/lib/data/styles.ts` |
 | products | `getProductById(id)`, `getProductLinks(productId, sort)` | PRODUCT_DETAIL (10m) / PRICE (3m) | `src/lib/data/products.ts` |
 | search | `searchAll(query, type)` | LIST (5m) | `src/lib/data/search.ts` |
 | admin | `getDashboardStats()`, `getAdmin*()`, `create*()`, `update*()`, `delete*()` | 없음 (실시간) | `src/lib/data/admin.ts` |
@@ -105,7 +121,7 @@
 | `GET /api/products/:id` | `src/app/api/products/[id]/route.ts` |
 | `GET /api/products/:id/links` (가격순 정렬) | `src/app/api/products/[id]/links/route.ts` |
 | `GET /api/search` (통합 검색: celeb/brand/product) | `src/app/api/search/route.ts` |
-| `POST /api/admin/upload` (Cloudinary 이미지 업로드, CRON_SECRET 인증) | `src/app/api/admin/upload/route.ts` |
+| `POST /api/admin/upload` (Cloudinary 이미지 업로드, CRON_SECRET 또는 관리자 세션) | `src/app/api/admin/upload/route.ts` |
 | `GET /api/admin/images/search` (Unsplash 이미지 검색, 관리자 세션) | `src/app/api/admin/images/search/route.ts` |
 | `POST /api/admin/images/import` (외부 이미지 → Cloudinary 복사 + 출처 메타데이터) | `src/app/api/admin/images/import/route.ts` |
 | `GET/POST /api/auth/[...nextauth]` (NextAuth.js 인증) | `src/app/api/auth/[...nextauth]/route.ts` |
@@ -161,11 +177,9 @@
 
 ### 상태관리
 
-| 항목 | 파일 |
-|------|------|
-| useFilterStore (성별/색상/정렬) | `src/stores/useFilterStore.ts` |
+필터·정렬·페이지 상태는 URL 쿼리 파라미터가 기준이다. 전역 스토어는 없다 (2026-12-10 `useFilterStore` 제거).
 
-### 테스트 (190개 전체 통과, 23 파일, data 계층 mock + fixture 기반)
+### 테스트 (218개 전체 통과, 25 파일, data 계층 mock + fixture 기반 — 아래 표의 건수는 2026-10-20 기준)
 
 | 테스트 | 파일 | 건수 |
 |--------|------|------|
@@ -329,11 +343,16 @@ src/
 │   │   ├── errorCodes.ts
 │   │   ├── errors.ts              (+errors.test.ts)
 │   │   ├── withErrorHandler.ts    (+withErrorHandler.test.ts)
-│   │   └── parseQueryParams.ts    (+parseQueryParams.test.ts)
+│   │   ├── parseQueryParams.ts    (+parseQueryParams.test.ts)
+│   │   ├── requireAdmin.ts         ← 관리자 API 공용 인증
+│   │   └── cronAuth.ts             ← Bearer CRON_SECRET 검증
+│   ├── admin/
+│   │   └── actionUtils.ts         (+actionUtils.test.ts)  ← runAdminAction, FormData 리더
+│   ├── domain.ts                   ← 성별·시즌·이미지 폴더 허용값과 라벨
 │   ├── data/                       ← 데이터 접근 계층 (캐싱 포함)
 │   │   ├── admin.ts                ← 관리자 CRUD + 대시보드 통계
 │   │   ├── categories.ts           ← getCategories, getCategoryById
-│   │   ├── styles.ts               ← getStylesWithCount, getStyleById, getStyleProducts
+│   │   ├── styles.ts               ← getStylesPage, getStyleById, getStyleProducts
 │   │   ├── products.ts             ← getProductById, getProductLinks
 │   │   └── search.ts              ← searchAll
 │   ├── auth.ts                      ← NextAuth.js v5 설정 (카카오/구글 + Prisma Adapter)
@@ -353,9 +372,10 @@ src/
 │       ├── crawl.ts                (+crawl.test.ts)  ← 크롤링 엔진
 │       ├── registry.ts             ← 플랫폼 스크래퍼 레지스트리
 │       ├── utils.ts                ← parsePrice, isSearchPageUrl
-│       └── __fixtures__/           ← HTML fixture 6개
-├── stores/
-│   └── useFilterStore.ts
+│       └── __fixtures__/           ← HTML fixture 7개 (W컨셉 상세 2개만 실제 응답 발췌)
+├── utils/
+│   ├── format.ts                   ← formatPrice
+│   └── season.ts                  (+season.test.ts)  ← getPrioritySeasons
 └── types/
     ├── index.ts
     ├── api.ts
@@ -429,13 +449,17 @@ src/
 - ~~NextAuth.js 인증 (카카오/구글 소셜 로그인)~~ ✅
 - ~~관리자 페이지~~ ✅
 - ~~PWA 설정~~ ✅
-- [ ] 북마크/찜, 가격 변동 알림, GitHub Actions CI/CD
+- ~~GitHub Actions CI~~ ✅ (2026-12-10)
+- [ ] 북마크/찜, 가격 변동 알림
 
 ### 기술 부채
 
-- **JS 레벨 페이지네이션**: `getStylesWithCount`가 전체 데이터를 반환한 뒤 JS `Array.slice()`로 페이지네이션 처리 중. 현재 규모(20건)에서는 문제없으나, 데이터 1000건 이상 시 Prisma `skip`/`take` 기반 DB 레벨 페이지네이션으로 전환 필요
-- **검색 캐싱 전략**: 현재 `searchAll`은 모든 검색어를 캐싱하지만, 검색어가 다양하여 캐시 효율이 낮음. 인기 검색어만 캐싱하도록 전환 필요 (Redis Sorted Set 카운터 방식 검토)
-- **Date 역직렬화**: Redis 캐시에서 반환된 Date 필드가 string으로 변환됨. 현재 소비측에서 `new Date()` 래핑으로 방어 처리. Date 필드가 많아지면 역직렬화 유틸 도입 검토 (cache.ts에 TODO 있음)
+- **무신사·29CM 가격 수집 불가**: 서버 요청이 403으로 차단된다. 공식/제휴 API 도입 또는 관리자 수동 입력으로 운영할지 결정 필요. 두 플랫폼의 파서·fixture는 추정 구조라 미검증 (`docs/crawler.md`)
+- **미사용 목록 파서**: `parse*ProductList` 3종은 크롤러에서 쓰지 않는다. 쓸 계획이 없으면 삭제 대상
+- **검색**: `contains`(ILIKE `%q%`) 풀스캔. 데이터가 수천 건을 넘으면 `pg_trgm` GIN 인덱스 도입. 검색어별 캐시는 적중률이 낮으므로 인기 검색어만 캐싱하는 방식 검토
+- **관리자 목록 페이지네이션 없음**: 관리자 화면은 전체 행을 한 번에 불러온다. 수백 건을 넘으면 페이지네이션 필요
+- **대표가격 동기화**: 크롤러는 `representativePrice`를 자동 재계산하지만, 관리자가 구매처를 직접 추가·수정할 때는 재계산하지 않는다 (상품 폼에서 수동 입력)
+- **캐시 무효화 방식**: SCAN 패턴 삭제. 키가 많아지면 태그/버전 키 방식으로 전환 검토
 
 ---
 
@@ -448,7 +472,7 @@ src/
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const start = Date.now();
   const params = parseQueryParams<GetStylesParams>(req, { /* rules */ });
-  const [data, total] = await getStylesWithCount({ ... });
+  const { styles: data, total } = await getStylesPage(params);
   logger.info("xxx 조회", { context: "api:xxx", duration: Date.now() - start });
   return NextResponse.json({ data, pagination: { page, limit, total, totalPages } });
 });
@@ -473,7 +497,7 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
 | 호출 위치 | 무효화 대상 |
 |-----------|------------|
 | 관리자 CUD (`src/lib/data/admin.ts`) | 변경된 엔티티 관련 prefix (`categories:*`, `styles:*` 등) |
-| 크롤러 가격 갱신 (`src/lib/scraper/crawl.ts`) | `product:<id>*` + 가격 변경 시 `styles:*`, `style:*` |
+| 크롤러 가격 갱신 (`src/lib/scraper/crawl.ts`) | 가격·재고가 바뀐 상품의 `product:<id>*` + `style:<styleId>:products*` |
 
 **원칙:**
 - DB에 CUD(Create/Update/Delete) 직후 관련 캐시를 즉시 무효화

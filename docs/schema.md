@@ -27,6 +27,10 @@ Category ──1:N──▶ CelebStyle ──1:N──▶ SimilarProduct ──1
 - CelebStyle 출처 메타데이터(`sourceUrl`, `photographer`, `sourceName`, `licenseType`)는 모두 nullable. `photographer`와 `sourceName`이 둘 다 있을 때만 스타일 상세에 "Photo: 작가 / 소스"로 표기
 - User `role` 허용 값: `"user"`(기본) | `"admin"`. 관리자 지정은 `npm run set-admin`
 - PurchaseLink `productUrl`이 검색 결과 페이지(`/search`, `searchResult`)면 크롤러가 가격을 갱신하지 않는다 (`isSearchPageUrl`)
+- PurchaseLink `lastCheckedAt`은 **가격을 실제로 확인한 시각**(스테일 경고 기준), `lastAttemptedAt`은 크롤러가 **시도한 시각**(성공 여부 무관, 배치 순환용)이다
+- SimilarProduct `representativePrice`는 재고 있는 구매처의 최저가. 재고 있는 구매처가 없으면 0이고, 0인 상품은 목록·검색에 노출되지 않는다
+- 허용값(gender, season 등)은 DB 제약이 아니라 쓰기 경로에서 검증한다. 목록은 `src/lib/domain.ts`
+- 관리자 입력 URL(`imageUrl`, `productImageUrl`, `productUrl`, `platformLogoUrl`, `sourceUrl`)은 http(s)만 허용
 
 ---
 
@@ -39,6 +43,19 @@ Category ──1:N──▶ CelebStyle ──1:N──▶ SimilarProduct ──1
 | SimilarProduct | `similar_products` |
 | PurchaseLink | `purchase_links` |
 | User / Account / Session / VerificationToken | `users` / `accounts` / `sessions` / `verification_tokens` (NextAuth Prisma Adapter) |
+
+---
+
+## 인덱스
+
+PostgreSQL은 외래키에 인덱스를 자동으로 만들지 않으므로 스키마에 명시한다.
+
+| 테이블 | 인덱스 | 용도 |
+|--------|--------|------|
+| `celeb_styles` | `(category_id, created_at)` | 카테고리별 목록 + 최신순 |
+| `similar_products` | `(style_id)` | 스타일의 유사 상품 |
+| `purchase_links` | `(product_id)`, `(last_attempted_at)` | 상품의 구매처 / 크롤러 배치 순서 |
+| `accounts`, `sessions` | `(user_id)` | 인증 어댑터 조회 |
 
 ---
 

@@ -87,7 +87,11 @@ Claude Code의 PostToolUse hook(`.claude/hooks/lint-check.mjs`)이 파일 편집
 
 ### CI 연동
 
-GitHub Actions에서 PR마다 `vitest run`을 실행한다. 테스트 실패 시 머지를 차단한다.
+`.github/workflows/ci.yml`이 `main` push와 PR마다 `npm run lint` → `npm run typecheck` → `npm test`를 실행한다. 로컬에서도 같은 명령으로 확인한다.
+
+### 외부 사이트 파서의 fixture
+
+크롤러 파서 테스트의 fixture는 **실제 응답에서 발췌**한다. 추정한 HTML로 만든 fixture는 파서와 fixture가 서로만 맞을 뿐 운영 동작을 보장하지 못한다. 절차는 `docs/crawler.md` 참조.
 
 ### 적용 시점
 
@@ -168,7 +172,7 @@ Phase가 진행되면 해당 변수의 `required`를 `false` → `true`로 변�
 
 ##### Pre-commit hook (보안 검증 — 순수 shell)
 
-`.git/hooks/pre-commit`은 Node 프로세스를 띄우지 않고 shell만으로 빠르게 실행된다. 보안 사고 방지에 집중한다:
+`.githooks/pre-commit`(클론 후 `npm run hooks:install`로 적용)은 Node 프로세스를 띄우지 않고 shell만으로 빠르게 실행된다. 보안 사고 방지에 집중한다:
 
 1. **`.env` 파일 커밋 방지**: `.env.example`을 제외한 모든 `.env*` 파일이 스테이징에 포함되면 커밋을 거부한다.
 2. **`.env.example` ↔ `.env.local` 키 동기화**: `.env.example`에 주석 해제 상태로 정의된 필수 키가 `.env.local`에도 존재하는지 확인한다.
@@ -259,7 +263,7 @@ NEXT_PUBLIC_CLOUDINARY_API_SECRET=abcDEF...  ← ❌ 절대 금지 — 시크릿
 
 ### 배경
 
-1인 개발 프로젝트로, 복잡한 브랜치 전략 없이 `main` 브랜치에서 직접 작업하고 push한다. 대신 커밋 메시지 컨벤션을 엄격하게 유지하여 변경 이력의 가독성과 추적성을 확보한다. 커밋 메시지는 `.git/hooks/commit-msg` 훅이 자동 검증한다.
+1인 개발 프로젝트로, 복잡한 브랜치 전략 없이 `main` 브랜치에서 직접 작업하고 push한다. 대신 커밋 메시지 컨벤션을 엄격하게 유지하여 변경 이력의 가독성과 추적성을 확보한다. 커밋 메시지는 `.githooks/commit-msg` 훅이 자동 검증한다.
 
 ### 3.1 브랜치 전략
 
@@ -291,7 +295,7 @@ main ─────────────────────────
 feat(style): 셀럽 스타일 목록 필터링 기능 구현
 
 - 성별, 시즌, 태그 기반 필터 추가
-- useFilterStore와 URL 쿼리 파라미터 동기화
+- 필터 상태를 URL 쿼리 파라미터로 관리
 - Intersection Observer 기반 무한 스크롤 적용
 
 Phase: 2
@@ -339,10 +343,10 @@ Phase: 2
 | `auth` | NextAuth.js 인증, 소셜 로그인 |
 | `prisma` | Prisma 스키마, 마이그레이션, 시드 |
 | `cache` | Redis(Upstash) 캐싱 |
-| `scraper` | Cheerio/Puppeteer 가격 크롤러 |
+| `scraper` | Cheerio 가격 크롤러 |
 | `image` | Cloudinary, next/image 이미지 처리 |
 | `pwa` | next-pwa, 서비스 워커, 오프라인 |
-| `store` | Zustand 상태 관리 |
+| `store` | 클라이언트 전역 상태 (현재 스토어 없음) |
 | `api` | API Route 공통 (미들웨어, 에러 핸들링) |
 | `config` | 프로젝트 설정 (next.config, tailwind.config, tsconfig 등) |
 | `deps` | 패키지 의존성 추가/업데이트/삭제 |
@@ -372,7 +376,7 @@ Phase: 2
 
 ### 3.6 자동 검증 (commit-msg hook)
 
-`.git/hooks/commit-msg` 훅이 커밋 시 아래 항목을 자동 검증하며, 위반 시 커밋이 거부된다.
+`.githooks/commit-msg` 훅이 커밋 시 아래 항목을 자동 검증하며, 위반 시 커밋이 거부된다.
 
 | 검증 항목 | 규칙 | 위반 시 |
 |----------|------|--------|
@@ -411,9 +415,9 @@ ci(cicd): GitHub Actions lint/typecheck/test 파이프라인 구성
 
 # 일반
 fix(product): 가격순 정렬 시 null 가격 처리 오류 수정
-refactor(store): useFilterStore 셀렉터 패턴 개선
+refactor(style): FilterBar 상태를 URL 쿼리 기준으로 전환
 docs(api): 스타일 API 엔드포인트 명세 추가
-chore(deps): zustand 4.5.0 버전 업데이트
+chore(deps): next 15.5.12 버전 업데이트
 ```
 
 ---
@@ -628,7 +632,7 @@ export type ErrorCode = typeof ERROR_CODES[keyof typeof ERROR_CODES];
 |------|------|------|---------------|
 | `SCRAPER_TARGET_UNREACHABLE` | 502 | 크롤링 대상 사이트 접근 불가 | `{ "target": "musinsa.com", "timeout": 5000 }` |
 | `SCRAPER_PARSE_FAILED` | 502 | HTML 파싱 실패 | `{ "target": "musinsa.com", "selector": ".product-price" }` |
-| `PRICE_DATA_STALE` | 200 | 캐시된 가격 데이터를 폴백으로 사용 중 (경고) | `{ "cachedAt": "2025-03-15T09:00:00Z" }` |
+| `PRICE_DATA_STALE` | 200 | 가격을 마지막으로 확인한 지 6시간이 지남 (경고) | `{ "cachedAt": "2025-03-15T09:00:00Z" }` |
 
 ##### 업로드 (Upload)
 

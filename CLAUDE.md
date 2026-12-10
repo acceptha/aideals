@@ -29,16 +29,16 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 | 언어 | TypeScript | 5.x |
 | UI 라이브러리 | React | 19.x |
 | 스타일링 | TailwindCSS | 3.x |
-| 상태관리 | Zustand | 5.x |
+| 클라이언트 상태 | URL 쿼리 파라미터 (`useSearchParams`) | - |
 | ORM | Prisma | 5.x |
 | DB | PostgreSQL (Supabase) | - |
 | 캐시 | Redis (Upstash) | - |
-| 인증 | NextAuth.js | 4.x |
+| 인증 | NextAuth.js (Auth.js) | 5.x beta |
 | 이미지 CDN | Cloudinary | - |
 | PWA | next-pwa | - |
-| 크롤링 | Cheerio + Puppeteer | - |
+| 크롤링 | Cheerio (정적 HTML 파싱) | - |
 | 배포 | Vercel | - |
-| CI/CD | GitHub Actions | - |
+| CI/CD | GitHub Actions (`.github/workflows/ci.yml`: lint · typecheck · test) | - |
 
 ---
 
@@ -65,7 +65,7 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 
 | 메서드 | 경로 | 설명 | 쿼리 파라미터 |
 |--------|------|------|---------------|
-| GET | `/api/styles` | 스타일 목록 (필터링) | `categoryId`, `gender`, `color`, `page`, `limit`, `sort` |
+| GET | `/api/styles` | 스타일 목록 (필터링, 기본은 현재 계절 우선 정렬) | `categoryId`, `gender`, `color`, `page`, `limit`, `sort` (createdAt_desc, celebName_asc) |
 | GET | `/api/styles/:id` | 스타일 상세 정보 | - |
 | GET | `/api/styles/:id/products` | 해당 스타일의 유사 상품 목록 | `sort` (price, brand, similarity) |
 
@@ -84,7 +84,7 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 
 ### 관리자 / 운영
 
-`/api/admin/upload`, `/api/admin/images/search`, `/api/admin/images/import`, `/api/cron/crawl` — 인증 방식과 파라미터는 `docs/api.md` 참조. 관리자 CRUD는 Server Actions(`src/app/admin/actions.ts`)로 처리한다.
+`/api/admin/upload`, `/api/admin/images/search`, `/api/admin/images/import`, `/api/cron/crawl` — 인증 방식과 파라미터는 `docs/api.md`, 크롤러 동작과 플랫폼별 상태는 `docs/crawler.md` 참조. 관리자 CRUD는 Server Actions(`src/app/admin/actions.ts`)로 처리한다.
 
 ---
 
@@ -117,8 +117,8 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 ### FilterBar
 
 - 성별(남/여) 단일 선택(선택 해제 시 전체), 색상(블랙, 화이트 등) 다중 선택
-- Zustand `useFilterStore`와 연동
-- URL 쿼리 파라미터와 동기화 (`useSearchParams`)
+- 필터 상태의 기준은 URL 쿼리(`gender`, `color`)다. `useSearchParams`로 읽고 `router.push`로 갱신한다
+- 별도 스토어를 두지 않는다 (직접 진입·새로고침·뒤로가기에서 버튼 상태와 결과가 어긋나지 않게)
 
 ---
 
@@ -145,11 +145,18 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 - 반복되는 스타일 조합은 컴포넌트로 추출하되, `@apply`는 사용하지 않는다.
 - 색상, 간격 등의 디자인 토큰은 `tailwind.config.ts`의 `theme.extend`에 정의한다.
 
-### 상태관리 (Zustand)
+### 클라이언트 상태
 
-- 스토어는 `src/stores/` 디렉토리에 `use[Name]Store.ts` 형식으로 작성한다.
-- 셀렉터를 사용하여 필요한 상태만 구독한다: `const gender = useFilterStore(s => s.gender)`
-- 서버 데이터(API 응답)는 Zustand에 넣지 않는다. Server Component에서 직접 패칭하거나 SWR을 사용한다.
+- 필터·정렬·페이지처럼 공유 가능한 화면 상태는 URL 쿼리 파라미터에 둔다. 같은 값을 스토어에 중복 보관하지 않는다.
+- 컴포넌트 내부에서만 쓰는 상태는 `useState`로 충분하다.
+- 현재 전역 스토어는 없다. URL로 표현할 수 없는 전역 클라이언트 상태(예: 찜 목록)가 생기면 그때 Zustand를 도입하고 `src/stores/use[Name]Store.ts` 형식으로 작성한다.
+- 서버 데이터(API 응답)는 스토어에 넣지 않는다. Server Component에서 직접 패칭한다.
+
+### 도메인 허용값·공용 유틸
+
+- 성별·시즌·이미지 폴더의 허용값과 표시 라벨은 `src/lib/domain.ts`에만 정의한다. 컴포넌트·라우트에 문자열 배열을 다시 쓰지 않는다.
+- 가격 표시는 `src/utils/format.ts`의 `formatPrice`, 계절 우선순위는 `src/utils/season.ts`를 쓴다.
+- data 계층(`src/lib/data/`)이 반환하는 값은 JSON 직렬화된 형태다. **날짜 필드는 ISO 문자열**이므로 `src/types/index.ts`의 타입을 쓰고, Date가 필요하면 소비 측에서 `new Date()`로 변환한다.
 
 ### Prisma
 
@@ -169,7 +176,7 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 - 에러는 `ERROR_CODES`(`src/lib/api/errorCodes.ts`)에 정의된 코드를 사용한다. 상태 코드를 직접 입력하지 않고 `AppError.fromCode()` 또는 서브클래스(`NotFoundError`, `ValidationError`)를 사용한다.
 - API 에러 응답은 항상 `{ status, code, message, details? }` 구조다. `details`는 Validation/크롤러 등 추가 정보가 필요한 경우에만 포함한다.
 - 페이지에는 `error.tsx`와 `loading.tsx`를 배치하여 에러/로딩 상태를 처리한다.
-- 크롤러 실패 시 Redis 캐시의 이전 데이터를 폴백으로 사용한다.
+- 크롤러가 실패한 링크는 DB의 기존 가격을 그대로 두고, `lastCheckedAt`이 6시간을 넘으면 구매처 API가 `PRICE_DATA_STALE` 경고를 함께 반환한다.
 
 > 에러 코드 목록, 응답 포맷, 구현 패턴 상세는 **[PROJECT_RULES.md > 5. 에러 코드 체계](./PROJECT_RULES.md#5-에러-코드-체계)** 를 참고한다.
 
@@ -226,7 +233,6 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 | 단순 표시 (props만 받아서 렌더링) | ✅ | ❌ |
 | onClick, onChange 등 이벤트 | ❌ | ✅ |
 | useState, useEffect 등 Hook | ❌ | ✅ |
-| Zustand 스토어 접근 | ❌ | ✅ |
 | URL 파라미터 읽기/쓰기 (useSearchParams) | ❌ | ✅ |
 
 **패턴:** Server Component가 데이터를 패칭하고, Client Component에 props로 내려준다.
@@ -250,7 +256,7 @@ ServerPage (데이터 패칭)
 // src/app/api/styles/route.ts
 export const GET = withErrorHandler(async (req: NextRequest) => {
   const params = parseQueryParams<GetStylesParams>(req, { /* 규칙 */ });
-  const [styles, total] = await getStylesWithCount({ categoryId: params.categoryId, ... });
+  const { styles, total } = await getStylesPage(params);   // 정렬·페이지네이션은 DB에서 처리
   return NextResponse.json({ data: styles, pagination: { ... } });
 });
 ```
@@ -310,7 +316,17 @@ ParamRule 인터페이스: `{ type, required?, default?, enum?, min?, max? }`
 
 #### 6.2 Request Body 검증 (POST/PUT/PATCH)
 
-현재 프로젝트는 GET 전용 API만 구현되어 있어 Body 파서는 미구현 상태다. POST/PUT/PATCH API 추가 시 `src/lib/api/parseBody.ts`를 구현한다.
+공용 Body 파서는 없다. 현재 쓰기 경로는 두 종류다:
+
+- **관리자 Server Actions** (`src/app/admin/actions.ts`): 반드시 `runAdminAction`으로 감싸고, FormData는 `src/lib/admin/actionUtils.ts`의 리더(`requiredText`, `numberField`, `requiredUrl`, `oneOf` 등)로 읽는다. `formData.get(...) as string`이나 `Number(x) || undefined` 같은 직접 변환은 쓰지 않는다 (0을 입력 못 하고, 잘못된 값이 조용히 무시된다).
+- **관리자 API Route** (`/api/admin/*`): 라우트 안에서 필드를 검증하고 `ValidationError`를 throw한다. JSON Body를 받는 라우트가 더 늘어나면 `src/lib/api/parseBody.ts`로 추출한다.
+
+외부에 링크로 노출되는 URL(상품 URL, 이미지 URL)은 `isHttpUrl`로 http(s)만 허용한다.
+
+#### 6.3 관리자 인증
+
+- 관리자 API Route는 `requireAdmin()`(`src/lib/api/requireAdmin.ts`)을 호출한다. 비로그인 401, 일반 사용자 403.
+- Cron·운영 스크립트용 Bearer 토큰은 `hasValidCronSecret(req)`(`src/lib/api/cronAuth.ts`)로 검증한다.
 
 ---
 
@@ -326,17 +342,19 @@ src/
 │   ├── [ComponentName].tsx       # 도메인 컴포넌트 (CategoryGrid, StyleCard 등)
 │   └── [ComponentName].client.tsx # 같은 이름의 Client 분리본 (필요 시)
 ├── lib/
-│   ├── api/                      # API 유틸리티 (에러, 파서, 핸들러 래퍼)
+│   ├── api/                      # API 유틸리티 (에러, 파서, 핸들러 래퍼, requireAdmin, cronAuth)
+│   ├── admin/                    # 관리자 Server Action 유틸 (runAdminAction, FormData 리더)
+│   ├── domain.ts                 # 도메인 허용값·라벨 (성별, 시즌, 이미지 폴더)
 │   ├── data/                     # 데이터 접근 계층 (캐싱 포함, API·페이지 공용)
 │   │   ├── categories.ts         # getCategories, getCategoryById
-│   │   ├── styles.ts             # getStylesWithCount, getStyleById, getStyleProducts
+│   │   ├── styles.ts             # getStylesPage, getStyleById, getStyleProducts
 │   │   ├── products.ts           # getProductById, getProductLinks
 │   │   └── search.ts             # searchAll
 │   ├── prisma.ts                 # Prisma 클라이언트 싱글턴
 │   ├── redis.ts                  # Upstash Redis 클라이언트 싱글턴
 │   ├── cache.ts                  # 캐시 유틸 (withCache, buildCacheKey, CACHE_TTL)
 │   └── scraper/                  # 크롤러 모듈
-├── stores/                       # Zustand 스토어
+├── utils/                        # 순수 함수 (formatPrice, getPrioritySeasons)
 ├── types/                        # 공유 타입 정의
 │   ├── index.ts                  # 도메인 엔티티 타입
 │   └── api.ts                    # API 요청/응답 타입
@@ -349,7 +367,8 @@ src/
 - **컴포넌트와 1:1 대응되는 Client 분리**: `ComponentName.client.tsx` 네이밍
 - **API 유틸리티**: 반드시 `src/lib/api/` 아래에 배치
 - **데이터 접근 함수 (캐싱 포함)**: `src/lib/data/` 아래에 배치
-- **순수 함수 (날짜 포맷, 가격 포맷 등)**: 필요 시 `src/utils/`를 생성하여 배치
+- **순수 함수 (날짜 포맷, 가격 포맷 등)**: `src/utils/`에 배치
+- **도메인 허용값·라벨**: `src/lib/domain.ts`에 배치
 
 ---
 
@@ -361,7 +380,18 @@ src/
 | 일반 컴포넌트 | `export { ComponentName }` | 명시적 named export, barrel export 가능 |
 | 라이브러리/유틸 함수 | `export const fn = ...` | named export |
 | 타입/인터페이스 | `export interface ...` | named export |
-| Zustand 스토어 | `export const useXxxStore = ...` | named export |
+
+---
+
+## 검증 명령
+
+코드를 수정한 뒤에는 아래 세 가지를 통과시킨다. CI(`.github/workflows/ci.yml`)도 push·PR마다 같은 명령을 실행한다.
+
+```bash
+npm run lint        # ESLint
+npm run typecheck   # tsc --noEmit
+npm test            # vitest run
+```
 
 ---
 
@@ -381,7 +411,7 @@ src/
 - **Body** (선택): Subject와 빈 줄 1개로 구분, `-`로 시작, 72자 이내
 - **Footer** (선택): `Phase: 1~4`, `Breaking: 내용`
 
-`.git/hooks/commit-msg`가 형식을 자동 검증하며, 위반 시 커밋이 거부된다.
+`.githooks/commit-msg`가 형식을 자동 검증하며, 위반 시 커밋이 거부된다. 훅은 저장소에 포함되어 있고, 클론 후 `npm run hooks:install`을 한 번 실행하면 적용된다.
 커밋 전 반드시 사용자에게 커밋 메시지를 보여주고 승인을 받은 후 실행한다.
 파일이나 커밋 이력을 삭제하는 git 명령은 사용하지 않는다.
 
@@ -414,6 +444,10 @@ src/
 
 - Prisma 클라이언트를 Server Component나 API Route에서만 사용한다. 클라이언트 컴포넌트에서 직접 import하면 빌드가 실패한다.
 - `"use client"` 지시어는 실제로 브라우저 상호작용이 필요한 컴포넌트에만 붙인다. 남용하면 Server Components의 성능 이점을 잃는다.
-- Puppeteer는 Vercel 서버리스 함수의 50MB 제한에 걸릴 수 있다. `@sparticuz/chromium`을 사용하여 경량 Chromium을 번들링한다.
+- 크롤러 파서는 반드시 **실제 응답에서 발췌한 fixture**로 검증한다. 추정한 HTML로 fixture를 만들면 테스트는 통과해도 운영에서는 동작하지 않는다. 플랫폼별 검증 상태는 `docs/crawler.md` 참조.
+- 무신사·29CM처럼 서버 요청을 차단(403)하는 사이트는 차단을 우회하지 않는다. 공식/제휴 API 또는 관리자 수동 입력으로 해결한다.
+- Cron 크롤링은 함수 실행 시간 제한이 있으므로 전체를 한 번에 돌지 않는다. `crawlAll({ limit, timeBudgetMs })`로 배치 처리한다.
+- 목록 조회는 DB에서 페이지네이션한다. 전체를 읽어 메모리에서 `slice`하지 않는다.
+- 외래키 컬럼에는 `@@index`를 명시한다 (PostgreSQL은 FK에 인덱스를 자동으로 만들지 않는다).
 - 외부 플랫폼 링크에는 반드시 `rel="noopener noreferrer"`를 추가한다.
 - 이미지 도메인을 추가할 때는 `next.config.mjs`의 `images.remotePatterns`를 업데이트한다.

@@ -17,7 +17,7 @@
 | 프레임워크 | Next.js 15 (App Router) |
 | 언어 | TypeScript 5 |
 | 스타일링 | TailwindCSS 3 |
-| 상태관리 | Zustand |
+| 클라이언트 상태 | URL 쿼리 파라미터 |
 | ORM | Prisma 5 |
 | DB | PostgreSQL (Supabase) |
 | 캐시 | Redis (Upstash, 선택 — 없으면 DB 직접 조회) |
@@ -103,9 +103,8 @@ npm run dev                              # 개발 서버
 npm run build                            # 프로덕션 빌드
 npm start                                # 프로덕션 실행
 
-# 커밋
-npm run commit                           # 스마트 커밋 (commit + push)
-npm run commit:only                      # 스마트 커밋 (commit만)
+# Git 훅 (클론 후 1회)
+npm run hooks:install                    # .githooks/ 의 commit-msg · pre-commit 훅 적용
 
 # 운영
 npm run crawl                            # 가격 크롤러 수동 실행
@@ -118,12 +117,11 @@ npx prisma studio                         # DB GUI
 npx prisma db seed                        # 시드 데이터
 npm run set-admin -- <email|userId>       # 관리자 권한 부여 (--list, --revoke)
 
-# 테스트
-npx vitest run                            # 전체 테스트 실행
-
-# 품질
+# 검증 (CI가 push·PR마다 같은 명령을 실행한다)
 npm run lint                              # ESLint
-npx tsc --noEmit                          # 타입 체크
+npm run typecheck                         # 타입 체크
+npm test                                  # 전체 테스트 (vitest run)
+npm run test:watch                        # 테스트 watch 모드
 ```
 
 ---
@@ -137,7 +135,6 @@ aideals/
 │   ├── migrations/                # 마이그레이션 (RLS 포함)
 │   └── seed.ts                    # 시드 (upsert 멱등)
 ├── scripts/
-│   ├── commit.sh                  # 인터랙티브 스마트 커밋 스크립트
 │   ├── set-admin.ts               # 관리자 권한 부여/회수
 │   ├── crawl-prices.ts            # 가격 크롤러 CLI
 │   └── validate-env.ts            # 환경변수 검증
@@ -149,9 +146,12 @@ aideals/
 │   │   ├── products/              # 상품 상세/구매처
 │   │   └── api/                   # API Routes
 │   ├── components/                # UI 컴포넌트
-│   ├── lib/                       # Prisma, Redis, 데이터 계층, 크롤러 등
-│   ├── stores/                    # Zustand 스토어
+│   ├── lib/                       # Prisma, Redis, 데이터 계층, 크롤러, 도메인 허용값 등
+│   ├── utils/                     # 순수 함수 (가격 포맷, 계절 우선순위)
 │   └── types/                     # 공유 타입 정의
+├── docs/                          # API · 스키마 · 컴포넌트 · 크롤러 상세
+├── .github/workflows/ci.yml       # CI (lint · typecheck · test)
+├── .githooks/                     # 커밋 훅 (commit-msg, pre-commit)
 ├── .env.example                   # 환경 변수 템플릿
 ├── CLAUDE.md                      # Claude Code 가이드
 ├── PROJECT_RULES.md               # 테스트·환경변수·커밋·에러 코드 규칙
@@ -208,11 +208,11 @@ aideals/
 - [x] API Routes 구현
 - [x] ProductCompareCard + 스타일 상세 페이지
 - [x] PurchaseLinkList + 상품 상세 페이지
-- [x] FilterBar + Zustand + URL 동기화
+- [x] FilterBar (URL 쿼리 기준)
 - [x] 통합 검색
 
 ### Phase 3 — 데이터 확장 (2주)
-- [x] 가격 크롤러 (Cheerio, 무신사/29CM/W컨셉 + Vercel Cron)
+- [x] 가격 크롤러 (Cheerio + Vercel Cron) — 실제 동작은 W컨셉만. 무신사/29CM은 서버 요청이 차단됨 (`docs/crawler.md`)
 - [x] Upstash Redis 캐싱
 - [x] Cloudinary 이미지 파이프라인
 - [x] 관리자 페이지 (CRUD + Unsplash 이미지 검색)
@@ -222,4 +222,4 @@ aideals/
 - [x] 소셜 로그인 (카카오, 구글)
 - [ ] 북마크/찜
 - [ ] 가격 변동 알림
-- [ ] GitHub Actions CI/CD
+- [x] GitHub Actions CI (lint · typecheck · test)

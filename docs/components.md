@@ -32,5 +32,5 @@
 ## FilterBar
 
 - 성별(남/여) 단일 선택(선택 해제 시 전체), 색상 다중 선택
-- Zustand `useFilterStore`와 연동
+- 필터 상태의 기준은 URL 쿼리(`gender`, `color`). 별도 스토어 없음 — 직접 진입·새로고침에서도 버튼 상태가 결과와 일치한다
 - URL 쿼리 파라미터와 동기화 (`useSearchParams`)
