@@ -1,7 +1,7 @@
 "use client";
 
-import Image from "next/image";
 import { useState } from "react";
+import { CloudinaryImage } from "@/components/CloudinaryImage";
 import { ImageSearchModal } from "@/components/admin/ImageSearchModal.client";
 import { useAdminCrud } from "@/components/admin/useAdminCrud";
 import {
@@ -10,6 +10,7 @@ import {
   deleteStyleAction,
 } from "../actions";
 import { COLORS, GENDERS, GENDER_LABEL, SEASONS, SEASON_LABEL } from "@/lib/domain";
+import { isCloudinaryUrl } from "@/lib/image";
 import type { ImageImportResult } from "@/types/api";
 
 interface StyleRow {
@@ -271,13 +272,15 @@ const ImagePicker = ({ image, onChange, onSearch }: ImagePickerProps) => (
     <div className="flex items-start gap-3">
       <div className="relative h-24 w-24 flex-shrink-0 overflow-hidden rounded-md bg-gray-200">
         {image.imageUrl ? (
-          <Image
+          // Cloudinary URL은 96px 썸네일 변환으로 요청한다. 직접 붙여 넣은 그 외 URL은
+          // 쿼리를 덧붙이면 깨질 수 있어(서명 URL 등) 원본 그대로 불러온다
+          <CloudinaryImage
             src={image.imageUrl}
             alt="미리보기"
             fill
             sizes="96px"
             className="object-cover"
-            unoptimized
+            unoptimized={!isCloudinaryUrl(image.imageUrl)}
           />
         ) : (
           <div className="flex h-full items-center justify-center text-[10px] text-gray-400">

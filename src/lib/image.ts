@@ -5,19 +5,14 @@
 // Cloudinary URL이 아닌 경우(placehold.co 등) 원본을 그대로 반환한다.
 //
 // 사용법:
-//   import { cloudinaryLoader, buildBlurUrl } from "@/lib/image";
+//   import { cloudinaryLoader } from "@/lib/image";
 //   <Image loader={cloudinaryLoader} src={style.imageUrl} ... />
-//   const blurUrl = buildBlurUrl(style.imageUrl);
 
 import type { ImageLoaderProps } from "next/image";
 
 // ── 내부 헬퍼 ────────────────────────────────────
 
 const CLOUDINARY_UPLOAD_SEGMENT = "/image/upload/";
-
-function isCloudinaryUrl(url: string): boolean {
-  return url.includes("res.cloudinary.com") && url.includes(CLOUDINARY_UPLOAD_SEGMENT);
-}
 
 function insertTransform(baseUrl: string, transform: string): string {
   const idx = baseUrl.indexOf(CLOUDINARY_UPLOAD_SEGMENT);
@@ -28,10 +23,15 @@ function insertTransform(baseUrl: string, transform: string): string {
 
 // ── Public API ───────────────────────────────────
 
+/** 변환 파라미터를 삽입할 수 있는 Cloudinary 업로드 URL인지 판별한다 */
+export function isCloudinaryUrl(url: string): boolean {
+  return url.includes("res.cloudinary.com") && url.includes(CLOUDINARY_UPLOAD_SEGMENT);
+}
+
 /**
  * next/image의 loader prop으로 사용한다.
  * Cloudinary URL이면 width 기반 리사이즈 변환을 삽입하고,
- * 아닌 경우 Next.js 기본 최적화에 맡긴다.
+ * 아닌 경우 원본 URL에 w 쿼리만 붙여 그대로 요청한다 (리사이즈 여부는 해당 호스트에 달려 있다).
  */
 export function cloudinaryLoader({ src, width, quality }: ImageLoaderProps): string {
   if (!isCloudinaryUrl(src)) {
@@ -47,14 +47,4 @@ export function cloudinaryLoader({ src, width, quality }: ImageLoaderProps): str
   ].join(",");
 
   return insertTransform(src, transform);
-}
-
-/**
- * blur placeholder용 저품질 URL을 생성한다.
- * Cloudinary URL이 아니면 undefined를 반환한다.
- */
-export function buildBlurUrl(baseUrl: string): string | undefined {
-  if (!isCloudinaryUrl(baseUrl)) return undefined;
-  const transform = "w_20,h_20,c_fill,f_auto,q_10,e_blur:1000";
-  return insertTransform(baseUrl, transform);
 }

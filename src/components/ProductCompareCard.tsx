@@ -23,7 +23,8 @@ export const ProductCompareCard = ({ product }: ProductCompareCardProps) => {
           alt={`${product.brandName} ${product.productName}`}
           fill
           className="object-cover transition-transform duration-300 group-hover:scale-105"
-          sizes="(max-width: 768px) 100vw, 33vw"
+          // 컨테이너 max-w-5xl(1024px) - px-4 = 992px, gap-4. 1 / 2(sm) / 3(md)열 그리드 기준
+          sizes="(min-width: 1024px) 320px, (min-width: 768px) calc((100vw - 64px) / 3), (min-width: 640px) calc(50vw - 24px), calc(100vw - 32px)"
         />
       </div>
       <div className="flex flex-col gap-1.5 p-3">
