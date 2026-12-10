@@ -115,5 +115,56 @@ describe("GET /api/styles/:id/products", () => {
 
     expect(res.status).toBe(400);
     expect(body.code).toBe("INVALID_SORT_VALUE");
+    expect(mockGetStyleProducts).not.toHaveBeenCalled();
+  });
+
+  it("없는 스타일에 잘못된 sort까지 주면 400이 아니라 404가 우선한다", async () => {
+    // 현재 동작: 스타일 존재 확인이 쿼리 파라미터 검증보다 먼저 실행된다
+    mockGetStyleById.mockResolvedValue(null);
+
+    const req = new NextRequest("http://localhost:3000/api/styles/invalid/products?sort=invalid");
+    const res = await GET(req, createCtx("invalid"));
+    const body = await res.json();
+
+    expect(res.status).toBe(404);
+    expect(body.status).toBe(404);
+    expect(body.code).toBe("STYLE_NOT_FOUND");
+    expect(mockGetStyleProducts).not.toHaveBeenCalled();
+  });
+
+  it("스타일 조회가 예상치 못한 에러를 던지면 내부 메시지 없이 500 표준 에러를 반환한다", async () => {
+    mockGetStyleById.mockRejectedValue(new Error("connect ECONNREFUSED postgres://admin:pw@db.internal:5432"));
+
+    const req = new NextRequest("http://localhost:3000/api/styles/style-1/products");
+    const res = await GET(req, createCtx("style-1"));
+    const body = await res.json();
+
+    expect(res.status).toBe(500);
+    // 표준 에러 본문만 내보내고 내부 에러 메시지(접속 정보 등)는 노출하지 않는다
+    expect(body).toEqual({
+      status: 500,
+      code: "INTERNAL_SERVER_ERROR",
+      message: "서버 내부 오류가 발생했습니다",
+    });
+    expect(JSON.stringify(body)).not.toContain("db.internal");
+    expect(mockGetStyleProducts).not.toHaveBeenCalled();
+  });
+
+  it("상품 조회가 예상치 못한 에러를 던지면 내부 메시지 없이 500 표준 에러를 반환한다", async () => {
+    mockGetStyleById.mockResolvedValue({ id: "style-1" });
+    mockGetStyleProducts.mockRejectedValue(new Error("connect ECONNREFUSED postgres://admin:pw@db.internal:5432"));
+
+    const req = new NextRequest("http://localhost:3000/api/styles/style-1/products");
+    const res = await GET(req, createCtx("style-1"));
+    const body = await res.json();
+
+    expect(res.status).toBe(500);
+    // 표준 에러 본문만 내보내고 내부 에러 메시지(접속 정보 등)는 노출하지 않는다
+    expect(body).toEqual({
+      status: 500,
+      code: "INTERNAL_SERVER_ERROR",
+      message: "서버 내부 오류가 발생했습니다",
+    });
+    expect(JSON.stringify(body)).not.toContain("db.internal");
   });
 });

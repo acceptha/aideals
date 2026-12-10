@@ -60,7 +60,7 @@ vi.mock("./registry", () => ({
   getSupportedPlatforms: () => Object.keys(scrapers),
 }));
 
-import { crawlLink, crawlAll } from "./crawl";
+import { crawlLink, crawlAll, fetchHtml } from "./crawl";
 
 // ── 테스트용 응답 본문 ──
 const DETAIL_HTML = "45000|in";
@@ -644,5 +644,146 @@ describe("crawlAll", () => {
     expect(summary.success).toBe(2);
     expect(mockInvalidateCache).not.toHaveBeenCalledWith("product:prod-1*");
     expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-2*");
+  });
+});
+
+// ─── fetchHtml (실제 구현) ───
+// 위 테스트는 fetchFn을 교체하지만, 여기서는 전역 fetch만 가짜로 바꿔 fetchHtml의 분기를 실제로 실행한다.
+
+/** crawl.ts의 FETCH_TIMEOUT_MS와 같은 값. 타임아웃이 바뀌면 이 테스트가 실패해 알려준다 */
+const EXPECTED_FETCH_TIMEOUT_MS = 10_000;
+
+const mockGlobalFetch = vi.fn();
+
+/** 응답하지 않다가, 요청이 abort되면 실제 fetch처럼 AbortError로 거부되는 fetch */
+const hangingFetch = (_url: string, init?: RequestInit) =>
+  new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () =>
+      reject(new DOMException("This operation was aborted", "AbortError")),
+    );
+  });
+
+describe("fetchHtml", () => {
+  beforeEach(() => {
+    mockGlobalFetch.mockReset();
+    vi.stubGlobal("fetch", mockGlobalFetch);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("200 응답이면 본문을 반환하고, 그 가격으로 링크를 갱신한다", async () => {
+    mockGlobalFetch.mockResolvedValue(new Response(DETAIL_HTML, { status: 200 }));
+    const link = makeLink();
+
+    const result = await crawlLink(link);
+
+    expect(mockGlobalFetch).toHaveBeenCalledWith(
+      link.productUrl,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result).toMatchObject({ success: true, newPrice: 45000 });
+    expect(mockLinkUpdate).toHaveBeenCalledWith({
+      where: { id: "link-1" },
+      data: expect.objectContaining({ price: 45000 }),
+    });
+  });
+
+  it.each([403, 429])("HTTP %i이면 차단으로 보고 실패하며 저장된 가격을 바꾸지 않는다", async (status) => {
+    // 본문에 파싱 가능한 가격이 있어도 읽지 않아야 한다
+    mockGlobalFetch.mockResolvedValue(new Response(DETAIL_HTML, { status }));
+
+    const result = await crawlLink(makeLink({ price: 50000 }));
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
+    expect(result.error).toContain(`HTTP ${status}`);
+    expect(result.error).toContain("차단");
+    expect(result.oldPrice).toBe(50000);
+    expect(result.newPrice).toBeNull();
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it("HTTP 500이면 상태 코드를 담아 실패하고, 차단으로 표시하지는 않는다", async () => {
+    mockGlobalFetch.mockResolvedValue(
+      new Response(DETAIL_HTML, { status: 500, statusText: "Internal Server Error" }),
+    );
+
+    const result = await crawlLink(makeLink());
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
+    expect(result.error).toContain("HTTP 500 Internal Server Error");
+    expect(result.error).not.toContain("차단");
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it("오류 응답이면 fetchHtml 자체가 예외를 던진다", async () => {
+    mockGlobalFetch.mockResolvedValue(new Response("", { status: 404, statusText: "Not Found" }));
+
+    await expect(fetchHtml(productUrl(1))).rejects.toThrow("HTTP 404 Not Found");
+  });
+
+  it("응답이 오지 않으면 타임아웃 시점에 요청을 중단하고 실패로 처리한다", async () => {
+    vi.useFakeTimers();
+    mockGlobalFetch.mockImplementation(hangingFetch);
+    let settled = false;
+
+    const pending = crawlLink(makeLink()).finally(() => {
+      settled = true;
+    });
+
+    // 타임아웃 직전까지는 요청이 살아 있다
+    await vi.advanceTimersByTimeAsync(EXPECTED_FETCH_TIMEOUT_MS - 1);
+    const signal = (mockGlobalFetch.mock.calls[0][1] as RequestInit).signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+
+    expect(signal.aborted).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("SCRAPER_TARGET_UNREACHABLE");
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
+  });
+
+  it("타임아웃된 요청은 배치 요약에서 failed로 집계된다", async () => {
+    vi.useFakeTimers();
+    mockFindMany.mockResolvedValue([makeLink({ id: "link-1" })]);
+    mockGlobalFetch.mockImplementation(hangingFetch);
+
+    const pending = crawlAll({ platformDelayMs: 0 });
+    await vi.advanceTimersByTimeAsync(EXPECTED_FETCH_TIMEOUT_MS);
+    const summary = await pending;
+
+    expect(summary).toMatchObject({ total: 1, success: 0, failed: 1, skipped: 0 });
+    expect(mockQueryRaw).not.toHaveBeenCalled();
+  });
+
+  it("응답이 제때 오면 타임아웃 타이머를 정리해 이후에 요청을 중단하지 않는다", async () => {
+    vi.useFakeTimers();
+    mockGlobalFetch.mockResolvedValue(new Response(DETAIL_HTML, { status: 200 }));
+
+    await expect(fetchHtml(productUrl(1))).resolves.toBe(DETAIL_HTML);
+
+    const signal = (mockGlobalFetch.mock.calls[0][1] as RequestInit).signal as AbortSignal;
+    await vi.advanceTimersByTimeAsync(EXPECTED_FETCH_TIMEOUT_MS * 2);
+    expect(signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("차단 응답(403)이 3회 연속이면 그 플랫폼의 남은 링크는 요청하지 않는다", async () => {
+    mockFindMany.mockResolvedValue(
+      [1, 2, 3, 4, 5].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    );
+    mockGlobalFetch.mockImplementation(async () => new Response("", { status: 403 }));
+
+    const summary = await crawlAll({ platformDelayMs: 0 });
+
+    expect(mockGlobalFetch).toHaveBeenCalledTimes(3);
+    expect(summary).toMatchObject({ total: 5, success: 0, failed: 3, skipped: 2 });
+    expect(mockLinkUpdate).not.toHaveBeenCalled();
   });
 });
