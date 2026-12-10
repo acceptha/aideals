@@ -20,7 +20,7 @@ vi.mock("./logger", () => ({
   logger: { info: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: (...args: unknown[]) => mockWarn(...args) },
 }));
 
-import { buildCacheKey, invalidateCache, resetCacheCircuit, withCache } from "./cache";
+import { buildCacheKey, getCacheStatus, invalidateCache, resetCacheCircuit, withCache } from "./cache";
 
 describe("withCache", () => {
   beforeEach(() => {
@@ -209,6 +209,63 @@ describe("invalidateCache", () => {
     await invalidateCache("search:*");
     expect(mockScan).toHaveBeenCalledTimes(4);
     expect(mockWarn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("getCacheStatus", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    resetCacheCircuit();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("Redis가 설정되어 있고 서킷이 닫혀 있으면 ok다", () => {
+    expect(getCacheStatus()).toBe("ok");
+  });
+
+  it("withCache 실패로 서킷이 열리면 circuit_open이고 30초 뒤 ok로 돌아온다", async () => {
+    mockGet.mockRejectedValue(new Error("redis down"));
+    await withCache("k", 60, vi.fn().mockResolvedValue(1));
+
+    expect(getCacheStatus()).toBe("circuit_open");
+
+    vi.advanceTimersByTime(29_999);
+    expect(getCacheStatus()).toBe("circuit_open");
+
+    vi.advanceTimersByTime(1);
+    expect(getCacheStatus()).toBe("ok");
+  });
+
+  it("invalidateCache 실패로 열린 서킷도 circuit_open으로 보고한다", async () => {
+    mockDel.mockRejectedValue(new Error("redis down"));
+    await invalidateCache("category:1");
+
+    expect(getCacheStatus()).toBe("circuit_open");
+  });
+
+  it("상태 확인은 Redis를 호출하지 않는다", () => {
+    getCacheStatus();
+
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(mockSet).not.toHaveBeenCalled();
+    expect(mockScan).not.toHaveBeenCalled();
+    expect(mockDel).not.toHaveBeenCalled();
+  });
+
+  it("Redis 클라이언트가 없으면 disabled다", async () => {
+    vi.resetModules();
+    vi.doMock("./redis", () => ({ redis: null }));
+    try {
+      const { getCacheStatus: getStatusWithoutRedis } = await import("./cache");
+      expect(getStatusWithoutRedis()).toBe("disabled");
+    } finally {
+      vi.doUnmock("./redis");
+      vi.resetModules();
+    }
   });
 });
 

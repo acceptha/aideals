@@ -45,6 +45,18 @@ export const resetCacheCircuit = (): void => {
   circuitOpenUntil = 0;
 };
 
+/** 캐시 상태. disabled: Redis 미설정, circuit_open: 장애 감지로 건너뛰는 중 */
+export type CacheStatus = "disabled" | "ok" | "circuit_open";
+
+/**
+ * 현재 캐시 상태 (헬스 체크용). 메모리의 서킷 상태만 읽고 Redis를 호출하지 않는다.
+ * 서킷은 인스턴스별 상태이므로 "ok"는 "이 인스턴스가 최근 30초간 실패를 보지 못했다"는 뜻이다.
+ */
+export const getCacheStatus = (): CacheStatus => {
+  if (!redis) return "disabled";
+  return isCircuitOpen() ? "circuit_open" : "ok";
+};
+
 /**
  * JSON 직렬화를 거친 뒤의 타입. Date는 ISO 문자열이 된다.
  * 캐시 히트(역직렬화된 값)와 미스(DB 값)의 형태가 달라지지 않도록

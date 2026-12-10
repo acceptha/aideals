@@ -483,20 +483,24 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
 });
 ```
 
-### 캐시 무효화 (`invalidateCache`) 사용 가이드
+### 캐시 무효화 사용 가이드
 
-`src/lib/cache.ts`의 `invalidateCache(pattern)`은 현재 다음 위치에서 호출된다:
+쓰기 경로는 `src/lib/cache.ts`의 `invalidateCache(pattern)`을 직접 부르지 않는다. 패턴 문자열은 `src/lib/data/cacheInvalidation.ts`에만 있고, 쓰기 경로는 "무엇이 바뀌었는지"를 나타내는 아래 함수를 호출한다:
 
-| 호출 위치 | 무효화 대상 |
-|-----------|------------|
-| 관리자 CUD (`src/lib/data/admin.ts`) | 변경된 엔티티 관련 prefix (`categories:*`, `styles:*` 등) |
-| 크롤러 가격 갱신 (`src/lib/scraper/crawl.ts`) | 가격·재고가 바뀐 상품의 `product:<id>*` + `style:<styleId>:products*` |
+| 함수 (`src/lib/data/cacheInvalidation.ts`) | 호출 위치 | 무효화 대상 |
+|-----------|-----------|------------|
+| `invalidateCategory(id)` | 관리자 카테고리 생성·수정·삭제 (`src/lib/data/admin.ts`) | `categories:*`, `category:<id>` |
+| `invalidateStyle(id, productIds?)` | 관리자 스타일 생성·수정·삭제 (`admin.ts`). 수정 시에는 속한 상품 id를 함께 넘긴다 | `styles:list*`, `style:<id>*`, (넘긴 상품의) `product:<id>*`, `search:*` |
+| `invalidateProduct(productId, styleId)` | 관리자 상품 생성·수정·삭제, 구매처 생성·수정·삭제 (`admin.ts`). 구매처는 쓰기와 대표가격 갱신을 한 트랜잭션으로 묶고 커밋 후 호출한다. 상품의 스타일을 옮기면 이전 스타일에도 한 번 더 호출한다 | `product:<productId>*`, `style:<styleId>:products*`, `search:*` |
+| `refreshProductsPricing(productIds, linkChangedProductIds?)` | 크롤러 가격 갱신 (`src/lib/scraper/crawl.ts`) | 대표가격을 다시 계산한 뒤, 구매처 데이터나 대표가격이 실제로 바뀐 상품만 `product:<id>*`. 스타일별 `style:<styleId>:products*`와 `search:*`는 실행당 한 번 |
+| `invalidateSearch()` | 현재 직접 호출하는 곳 없음 (위 함수들이 `search:*`를 함께 지운다) | `search:*` |
 
 **원칙:**
 - DB에 CUD(Create/Update/Delete) 직후 관련 캐시를 즉시 무효화
+- 새 쓰기 경로는 위 함수를 쓰고, 조회 함수의 캐시 키를 바꾸면 `cacheInvalidation.ts`의 `CACHE_PATTERNS`도 함께 맞춘다
 - 패턴은 최소 범위로 지정 (`"*"` 전체 삭제보다 영향받는 prefix만)
 - 연쇄 무효화 고려 (가격 변경 → 상품 캐시 + 목록 정렬 캐시 함께 무효화)
-- `withCache`는 Redis 장애 시 30초간 캐시를 건너뛰지만(서킷 브레이커), `invalidateCache`는 항상 시도한다 — 건너뛰면 Redis 복구 후 stale 캐시가 TTL 동안 남는다
+- 서킷 브레이커는 `withCache`와 `invalidateCache`가 공유한다. Redis 호출이 실패하면 30초간 둘 다 Redis를 건너뛰므로, 그 사이 건너뛴 무효화 대상은 TTL 동안 stale로 남을 수 있다. 서킷 상태는 `GET /api/health`의 `cache` 필드로 확인한다
 
 ### 절대 하면 안 되는 것
 

@@ -10,8 +10,14 @@ vi.mock("@/lib/data/products", () => ({
   getProductLinks: (...args: unknown[]) => mockGetProductLinks(...args),
 }));
 
+const mockLogInfo = vi.fn();
+const mockLogWarn = vi.fn();
 vi.mock("@/lib/logger", () => ({
-  logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+  logger: {
+    info: (...args: unknown[]) => mockLogInfo(...args),
+    error: vi.fn(),
+    warn: (...args: unknown[]) => mockLogWarn(...args),
+  },
 }));
 
 import { GET } from "./route";
@@ -202,6 +208,51 @@ describe("GET /api/products/:id/links", () => {
     expect(body.warning).not.toHaveProperty("status");
     // 경고가 붙어도 목록은 그대로 내려간다
     expect(body.data).toEqual(mockLinks);
+  });
+
+  it("스테일 응답은 warn 로그를 남기지 않고 info 로그의 필드로만 기록한다", async () => {
+    // 크롤링 주기(하루 1회)가 스테일 기준(6시간)보다 길어 대부분의 요청이 스테일이다.
+    // 요청마다 warn을 남기면 실제 경고가 묻힌다
+    const staleDate = "2026-04-08T00:00:00.000Z";
+    mockGetProductById.mockResolvedValue({ id: "prod-1" });
+    mockGetProductLinks.mockResolvedValue({
+      links: mockLinks,
+      stale: true,
+      oldestCheckedAt: staleDate,
+    });
+
+    const req = new NextRequest("http://localhost:3000/api/products/prod-1/links");
+    const res = await GET(req, createCtx("prod-1"));
+    const body = await res.json();
+
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    expect(mockLogInfo).toHaveBeenCalledTimes(1);
+    expect(mockLogInfo.mock.calls[0][1]).toMatchObject({
+      context: "api:products:links",
+      data: { productId: "prod-1", count: 2, stale: true, oldestCheckedAt: staleDate },
+    });
+    // 응답의 경고(API 계약)는 그대로다
+    expect(body.warning).toEqual({
+      code: "PRICE_DATA_STALE",
+      message: "가격 데이터가 오래되어 실제와 다를 수 있습니다",
+      details: { cachedAt: staleDate },
+    });
+  });
+
+  it("스테일이 아니면 info 로그에 stale: false만 남기고 확인 시각은 넣지 않는다", async () => {
+    mockGetProductById.mockResolvedValue({ id: "prod-1" });
+    mockGetProductLinks.mockResolvedValue({
+      links: mockLinks,
+      stale: false,
+      oldestCheckedAt: "2026-04-08T00:00:00.000Z",
+    });
+
+    const req = new NextRequest("http://localhost:3000/api/products/prod-1/links");
+    await GET(req, createCtx("prod-1"));
+
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    const logged = mockLogInfo.mock.calls[0][1] as { data: Record<string, unknown> };
+    expect(logged.data).toEqual({ productId: "prod-1", count: 2, stale: false });
   });
 
   it("data 계층이 스테일이 아니라고 하면 확인 시각이 오래됐어도 warning 키 자체가 없다", async () => {

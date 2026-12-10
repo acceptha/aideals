@@ -30,15 +30,10 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
   logger.info("구매처 목록 조회", {
     context: "api:products:links",
     duration: Date.now() - start,
-    data: { productId: id, count: links.length, stale },
+    // 스테일 여부는 이 info 로그의 필드로만 남긴다. 크롤링 주기(하루 1회)가 스테일 기준(6시간)보다
+    // 길어 대부분의 요청이 스테일이므로, 요청마다 warn을 남기면 실제 경고가 묻힌다
+    data: { productId: id, count: links.length, stale, ...(stale && { oldestCheckedAt }) },
   });
-
-  if (stale) {
-    logger.warn("가격 데이터 스테일 감지", {
-      context: "api:products:links",
-      data: { productId: id, oldestCheckedAt },
-    });
-  }
 
   return NextResponse.json({
     data: links,
