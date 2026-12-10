@@ -5,6 +5,7 @@ import { StyleCard } from "@/components/StyleCard";
 import { getCategoryById } from "@/lib/data/categories";
 import { getStylesPage } from "@/lib/data/styles";
 import { isGender } from "@/lib/domain";
+import { getTotalPages, parsePageParam } from "@/utils/pagination";
 
 const PAGE_SIZE = 12;
 
@@ -22,7 +23,7 @@ export default async function StylesPage({ searchParams }: StylesPageProps) {
   const { categoryId, color } = params;
   // 허용값이 아닌 gender는 무시한다 (URL 직접 수정 대비)
   const gender = params.gender && isGender(params.gender) ? params.gender : undefined;
-  const page = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
+  const page = parsePageParam(params.page);
 
   // 카테고리명 조회
   let title = "전체 스타일";
@@ -40,7 +41,7 @@ export default async function StylesPage({ searchParams }: StylesPageProps) {
   });
 
   // 범위를 벗어난 page로 들어와도 페이지네이션이 마지막 페이지를 가리키도록 보정
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const totalPages = getTotalPages(total, PAGE_SIZE);
   const safePage = Math.min(page, totalPages);
 
   return (

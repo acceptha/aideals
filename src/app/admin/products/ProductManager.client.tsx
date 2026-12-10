@@ -86,7 +86,7 @@ export const ProductManager = ({ initialData, styles }: Props) => {
             <input name="brandName" placeholder="브랜드명" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
             <input name="productName" placeholder="상품명" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
             <input name="productImageUrl" placeholder="이미지 URL" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
-            <input name="representativePrice" type="number" placeholder="대표가격 (원)" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
+            <input name="representativePrice" type="number" min="0" placeholder="대표가격 (원)" title="구매처를 등록하면 재고 있는 구매처의 최저가로 자동 계산됩니다" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
             <input name="similarityScore" type="number" step="0.01" min="0" max="1" placeholder="유사도 (0~1)" defaultValue="0.8" className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
           </div>
           <button type="submit" disabled={isPending} className="mt-3 rounded-md bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
@@ -117,7 +117,7 @@ export const ProductManager = ({ initialData, styles }: Props) => {
                       <input name="brandName" defaultValue={product.brandName} required className="rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
                       <input name="productName" defaultValue={product.productName} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
                       <input name="productImageUrl" defaultValue={product.productImageUrl} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
-                      <input name="representativePrice" type="number" defaultValue={product.representativePrice} className="w-32 rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
+                      <input name="representativePrice" type="number" min="0" title="구매처가 있는 상품은 재고 있는 구매처의 최저가로 자동 계산됩니다" readOnly={product._count.purchaseLinks > 0} defaultValue={product.representativePrice} className="w-32 rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
                       <input name="similarityScore" type="number" step="0.01" defaultValue={product.similarityScore} className="w-24 rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
                       <button type="submit" disabled={isPending} className="rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">저장</button>
                       <button type="button" onClick={() => setEditId(null)} className="text-sm text-gray-500">취소</button>

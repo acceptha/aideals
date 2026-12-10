@@ -83,7 +83,7 @@ export const LinkManager = ({ initialData, products }: Props) => {
                 <option key={p.id} value={p.id}>{p.brandName} — {p.productName}</option>
               ))}
             </select>
-            <input name="platformName" placeholder="플랫폼명 (예: musinsa)" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
+            <input name="platformName" placeholder="플랫폼명 (예: 무신사, W컨셉)" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
             <input name="price" type="number" placeholder="가격 (원)" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
             <input name="productUrl" placeholder="상품 URL" required className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
             <input name="platformLogoUrl" placeholder="로고 URL (선택)" className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
