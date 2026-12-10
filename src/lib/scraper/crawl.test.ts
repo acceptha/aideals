@@ -471,12 +471,57 @@ describe("crawlAll", () => {
     expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS);
   });
 
-  it("변경이 없으면 대표가격 갱신과 캐시 무효화를 하지 않는다", async () => {
+  it("가격·재고가 그대로여도 크롤링에 성공한 상품은 대표가격을 다시 맞추고, 바뀐 게 없으면 캐시는 무효화하지 않는다", async () => {
     mockFindMany.mockResolvedValue([
       makeLink({ id: "link-1", productId: "prod-1", price: 45000 }),
     ]);
+    mockQueryRaw
+      .mockResolvedValueOnce([{ previousPrice: 45000 }])
+      .mockResolvedValueOnce([{ styleId: "style-1", price: 45000 }]);
+
+    const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(summary.results[0]).toMatchObject({ success: true, changed: false });
+    expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS);
+    expect(mockInvalidateCache).not.toHaveBeenCalled();
+  });
+
+  it("링크는 그대로여도 대표가격이 어긋나 있었으면 바로잡고 캐시를 무효화한다", async () => {
+    // 이전 실행에서 링크 가격은 갱신됐지만 대표가격 동기화가 실패(또는 중단)한 상품
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", price: 45000 }),
+    ]);
+    mockQueryRaw
+      .mockResolvedValueOnce([{ previousPrice: 50000 }])
+      .mockResolvedValueOnce([{ styleId: "style-1", price: 45000 }]);
 
     await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
+    expect(mockInvalidateCache).toHaveBeenCalledWith("style:style-1:products*");
+    expect(mockInvalidateCache).toHaveBeenCalledWith("search:*");
+    expect(mockInvalidateCache).toHaveBeenCalledTimes(3);
+  });
+
+  it("바뀐 상품과 그대로인 상품이 섞여 있으면 전부 동기화하되 바뀐 상품의 캐시만 무효화한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productId: "prod-1", price: 50000, productUrl: productUrl(1) }),
+      makeLink({ id: "link-2", productId: "prod-2", price: 45000, productUrl: productUrl(2) }),
+    ]);
+
+    await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS * 2);
+    expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
+    expect(mockInvalidateCache).not.toHaveBeenCalledWith("product:prod-2*");
+    expect(mockInvalidateCache).toHaveBeenCalledTimes(3);
+  });
+
+  it("크롤링에 실패한 링크의 상품은 대표가격을 다시 계산하지 않는다", async () => {
+    mockFindMany.mockResolvedValue([makeLink({ id: "link-1", productId: "prod-1" })]);
+
+    await run(vi.fn().mockRejectedValue(new Error("HTTP 500")));
 
     expect(mockQueryRaw).not.toHaveBeenCalled();
     expect(mockInvalidateCache).not.toHaveBeenCalled();

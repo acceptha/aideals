@@ -9,7 +9,8 @@
  *   배치 조회(lastAttemptedAt 오름차순) → 플랫폼별 그룹핑
  *   → productUrl로 HTML fetch → 파서로 가격/재고 추출 → PurchaseLink update
  *   → 이번 실행에서 실제로 처리한 링크에만 시도 시각 기록
- *   → 변경된 상품의 representativePrice 갱신 → 관련 캐시 무효화
+ *   → 크롤링에 성공한 상품의 representativePrice 동기화 (링크 변경 여부 무관)
+ *   → 링크 또는 대표가격이 실제로 바뀐 상품의 캐시만 무효화
  *
  * 시간 제한:
  *   서버리스 함수는 실행 시간이 제한되므로 deadline을 넘기면 새 요청을 시작하지 않고,
@@ -304,11 +305,21 @@ const recordAttempts = async (handledIds: Set<string>): Promise<void> => {
 };
 
 /**
- * 변경된 상품의 대표가격을 갱신하고 관련 캐시를 무효화한다.
+ * 크롤링에 성공한 상품의 대표가격을 다시 맞추고, 실제로 바뀐 상품의 캐시만 무효화한다.
+ *
+ * 링크가 바뀐 상품만 동기화하면, 링크 갱신 뒤 동기화가 실패하거나 함수가 중단된 상품은
+ * 다음 실행에서 "변경 없음"으로 판정되어 대표가격이 영영 어긋난 채 남는다.
+ * 그래서 변경 여부와 무관하게 성공한 링크의 상품은 모두 동기화한다 (어긋난 상품은 다음 실행에서 복구된다).
  * 한 상품의 실패가 나머지 갱신을 막지 않으며, 검색 캐시는 실행당 한 번만 무효화된다.
+ *
+ * @param crawledProductIds - 이번 실행에서 링크를 하나라도 성공적으로 크롤링한 상품
+ * @param changedProductIds - 그중 링크의 가격·재고가 바뀐 상품
  */
-const applyPriceChanges = async (productIds: Set<string>): Promise<void> => {
-  const failures = await refreshProductsPricing(productIds);
+const applyPriceChanges = async (
+  crawledProductIds: Set<string>,
+  changedProductIds: Set<string>,
+): Promise<void> => {
+  const failures = await refreshProductsPricing(crawledProductIds, changedProductIds);
 
   for (const { productId, error } of failures) {
     logger.error("대표가격 갱신 실패", {
@@ -399,10 +410,12 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
   const failed = results.filter((r) => !r.success && r.errorCode).length;
   const skipped = results.length - success - failed;
 
+  const succeeded = results.filter((r) => r.success);
+  const crawledProductIds = new Set(succeeded.map((r) => r.productId));
   const changedProductIds = new Set(
-    results.filter((r) => r.success && r.changed).map((r) => r.productId),
+    succeeded.filter((r) => r.changed).map((r) => r.productId),
   );
-  await applyPriceChanges(changedProductIds);
+  await applyPriceChanges(crawledProductIds, changedProductIds);
 
   if (recordError !== undefined) throw recordError;
 
@@ -416,6 +429,7 @@ export const crawlAll = async (options: CrawlOptions = {}): Promise<CrawlSummary
       success,
       failed,
       skipped,
+      syncedProducts: crawledProductIds.size,
       changedProducts: changedProductIds.size,
       platforms: Array.from(platformGroups.keys()),
     },

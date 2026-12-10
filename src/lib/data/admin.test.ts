@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ── Prisma mock ──
 // 트랜잭션 안의 쓰기는 tx 클라이언트로만 실행된다. $transaction은 콜백을 tx로 실행하고,
@@ -98,6 +98,10 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("createLink", () => {
   it("구매처 생성과 대표가격 갱신을 한 트랜잭션에서 실행하고, 커밋 후 캐시를 무효화한다", async () => {
     const result = await createLink(LINK_INPUT);
@@ -134,10 +138,35 @@ describe("updateLink", () => {
 
     await updateLink("link-1", data);
 
-    expect(mockLinkUpdate).toHaveBeenCalledWith({ where: { id: "link-1" }, data });
+    expect(mockLinkUpdate).toHaveBeenCalledWith({
+      where: { id: "link-1" },
+      data: { ...data, lastCheckedAt: expect.any(Date) },
+    });
     expect(mockSyncRepresentativePrice).toHaveBeenCalledWith("prod-1", tx);
     expect(events.slice(0, 4)).toEqual(["tx:begin", "link:write", "sync", "tx:commit"]);
     expect(invalidatedPatterns()).toEqual(PRODUCT_CACHE_PATTERNS);
+  });
+
+  it("관리자가 수정한 시각을 가격 확인 시각(lastCheckedAt)으로 기록해 스테일 경고가 해제되게 한다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-10T03:00:00.000Z"));
+
+    await updateLink("link-1", { price: 39000 });
+
+    expect(mockLinkUpdate).toHaveBeenCalledWith({
+      where: { id: "link-1" },
+      data: { price: 39000, lastCheckedAt: new Date("2026-12-10T03:00:00.000Z") },
+    });
+  });
+
+  it("폼이 넘긴 값에 lastCheckedAt이 있어도 수정 시각으로 덮어쓴다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-10T03:00:00.000Z"));
+
+    await updateLink("link-1", { price: 39000, lastCheckedAt: new Date("2020-01-01T00:00:00.000Z") });
+
+    const { data } = mockLinkUpdate.mock.calls[0][0];
+    expect(data.lastCheckedAt).toEqual(new Date("2026-12-10T03:00:00.000Z"));
   });
 
   it("대표가격 갱신이 실패하면 트랜잭션이 롤백되고 캐시는 건드리지 않는다", async () => {
