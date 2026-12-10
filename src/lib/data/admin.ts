@@ -7,7 +7,6 @@ import {
   invalidateCategory,
   invalidateProduct,
   invalidateStyle,
-  refreshProductPricing,
 } from "@/lib/data/cacheInvalidation";
 import { syncRepresentativePrice } from "@/lib/data/products";
 
@@ -153,18 +152,29 @@ export const updateProduct = async (
   id: string,
   data: Prisma.SimilarProductUncheckedUpdateInput,
 ) => {
-  const previous = await prisma.similarProduct.findUnique({
-    where: { id },
-    select: { styleId: true },
+  const { result, previousStyleId } = await prisma.$transaction(async (tx) => {
+    const previous = await tx.similarProduct.findUnique({
+      where: { id },
+      select: { styleId: true, _count: { select: { purchaseLinks: true } } },
+    });
+    const hasLinks = (previous?._count.purchaseLinks ?? 0) > 0;
+
+    // 구매처가 있는 상품의 대표가격은 구매처 최저가가 기준이다.
+    // 폼에 입력한 값은 아예 쓰지 않고(undefined = 변경 없음), 최저가로 다시 맞춘다.
+    const updated = await tx.similarProduct.update({
+      where: { id },
+      data: hasLinks ? { ...data, representativePrice: undefined } : data,
+    });
+    if (hasLinks) await syncRepresentativePrice(id, tx);
+
+    return { result: updated, previousStyleId: previous?.styleId };
   });
-  const result = await prisma.similarProduct.update({ where: { id }, data });
-  // 구매처가 있는 상품의 대표가격은 구매처 최저가가 기준이다 (폼에 입력한 값으로 덮어쓰지 않는다)
-  const linkCount = await prisma.purchaseLink.count({ where: { productId: id } });
-  if (linkCount > 0) await syncRepresentativePrice(id);
+
+  // 캐시 무효화는 커밋 이후에 한다 (롤백된 변경으로 캐시를 지우거나, 커밋 전 값이 다시 캐시되지 않게)
   await invalidateProduct(id, result.styleId);
   // 다른 스타일로 옮겼다면 이전 스타일의 상품 목록에서도 빠져야 한다
-  if (previous && previous.styleId !== result.styleId) {
-    await invalidateProduct(id, previous.styleId);
+  if (previousStyleId && previousStyleId !== result.styleId) {
+    await invalidateProduct(id, previousStyleId);
   }
   return result;
 };
@@ -195,26 +205,34 @@ export const getAdminLinks = async (page = 1) => {
   return { rows, total };
 };
 
-export const createLink = async (data: Prisma.PurchaseLinkUncheckedCreateInput) => {
-  const result = await prisma.purchaseLink.create({ data });
-  await refreshProductPricing(result.productId);
-  return result;
-};
-
-export const updateLink = async (
-  id: string,
-  data: Prisma.PurchaseLinkUncheckedUpdateInput,
-) => {
-  const result = await prisma.purchaseLink.update({ where: { id }, data });
-  await refreshProductPricing(result.productId);
-  return result;
-};
-
-export const deleteLink = async (id: string) => {
-  const link = await prisma.purchaseLink.delete({
-    where: { id },
-    select: { productId: true },
+/**
+ * 구매처 쓰기와 대표가격 갱신을 한 트랜잭션으로 묶는다.
+ * 대표가격 갱신이 실패하면 구매처 쓰기도 롤백되어, 재시도해도 구매처가 중복되거나
+ * 가격이 어긋난 채 남지 않는다. 캐시 무효화는 커밋 이후에 한다.
+ */
+const writeLinkAndSyncPrice = async <T extends { productId: string }>(
+  write: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> => {
+  const { link, styleId } = await prisma.$transaction(async (tx) => {
+    const written = await write(tx);
+    return {
+      link: written,
+      styleId: await syncRepresentativePrice(written.productId, tx),
+    };
   });
-  await refreshProductPricing(link.productId);
+  await invalidateProduct(link.productId, styleId);
   return link;
 };
+
+export const createLink = (data: Prisma.PurchaseLinkUncheckedCreateInput) =>
+  writeLinkAndSyncPrice((tx) => tx.purchaseLink.create({ data }));
+
+export const updateLink = (
+  id: string,
+  data: Prisma.PurchaseLinkUncheckedUpdateInput,
+) => writeLinkAndSyncPrice((tx) => tx.purchaseLink.update({ where: { id }, data }));
+
+export const deleteLink = (id: string) =>
+  writeLinkAndSyncPrice((tx) =>
+    tx.purchaseLink.delete({ where: { id }, select: { productId: true } }),
+  );

@@ -2,21 +2,23 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ── Prisma mock ──
 const mockFindMany = vi.fn();
-const mockFindFirst = vi.fn();
 const mockLinkUpdate = vi.fn();
 const mockUpdateMany = vi.fn();
-const mockProductUpdate = vi.fn();
+// 대표가격 갱신(syncRepresentativePrice)은 자체 트랜잭션 안에서 상품 행 잠금(SELECT … FOR UPDATE)과
+// UPDATE … RETURNING 두 문장을 실행한다. 트랜잭션 클라이언트의 $queryRaw도 같은 mock으로 받는다
+const mockQueryRaw = vi.fn();
+/** 상품 한 건의 대표가격 갱신이 실행하는 문장 수 (잠금 + 갱신) */
+const SYNC_STATEMENTS = 2;
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     purchaseLink: {
       findMany: (...args: unknown[]) => mockFindMany(...args),
-      findFirst: (...args: unknown[]) => mockFindFirst(...args),
       update: (...args: unknown[]) => mockLinkUpdate(...args),
       updateMany: (...args: unknown[]) => mockUpdateMany(...args),
     },
-    similarProduct: {
-      update: (...args: unknown[]) => mockProductUpdate(...args),
-    },
+    $queryRaw: (...args: unknown[]) => mockQueryRaw(...args),
+    $transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ $queryRaw: (...args: unknown[]) => mockQueryRaw(...args) }),
   },
 }));
 
@@ -55,7 +57,6 @@ vi.mock("./registry", () => ({
   getSupportedPlatforms: () => Object.keys(scrapers),
 }));
 
-import { syncRepresentativePrice } from "@/lib/data/products";
 import { crawlLink, crawlAll } from "./crawl";
 
 // ── 테스트용 응답 본문 ──
@@ -89,8 +90,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockLinkUpdate.mockResolvedValue({});
   mockUpdateMany.mockResolvedValue({ count: 0 });
-  mockFindFirst.mockResolvedValue({ price: 45000 });
-  mockProductUpdate.mockResolvedValue({ styleId: "style-1" });
+  mockQueryRaw.mockResolvedValue([{ styleId: "style-1" }]);
 });
 
 // ─── crawlLink ───
@@ -214,40 +214,6 @@ describe("crawlLink", () => {
   });
 });
 
-// ─── syncRepresentativePrice ───
-
-describe("syncRepresentativePrice", () => {
-  it("재고 있는 링크의 최저가로 갱신하고 스타일 id를 반환한다", async () => {
-    mockFindFirst.mockResolvedValue({ price: 35000 });
-
-    const styleId = await syncRepresentativePrice("prod-1");
-
-    expect(mockFindFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { productId: "prod-1", inStock: true },
-        orderBy: { price: "asc" },
-      }),
-    );
-    expect(mockProductUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "prod-1" },
-        data: { representativePrice: 35000 },
-      }),
-    );
-    expect(styleId).toBe("style-1");
-  });
-
-  it("재고 있는 링크가 없으면 representativePrice를 0으로 설정한다", async () => {
-    mockFindFirst.mockResolvedValue(null);
-
-    await syncRepresentativePrice("prod-1");
-
-    expect(mockProductUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { representativePrice: 0 } }),
-    );
-  });
-});
-
 // ─── crawlAll ───
 
 describe("crawlAll", () => {
@@ -299,7 +265,7 @@ describe("crawlAll", () => {
 
     await run(vi.fn().mockResolvedValue(DETAIL_HTML));
 
-    expect(mockProductUpdate).toHaveBeenCalledTimes(1);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS);
     expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-1*");
     expect(mockInvalidateCache).toHaveBeenCalledWith("style:style-1:products*");
     expect(mockInvalidateCache).toHaveBeenCalledWith("search:*");
@@ -328,7 +294,7 @@ describe("crawlAll", () => {
 
     await run(vi.fn().mockResolvedValue(SOLD_OUT_HTML));
 
-    expect(mockProductUpdate).toHaveBeenCalledTimes(1);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(SYNC_STATEMENTS);
   });
 
   it("변경이 없으면 대표가격 갱신과 캐시 무효화를 하지 않는다", async () => {
@@ -338,7 +304,7 @@ describe("crawlAll", () => {
 
     await run(vi.fn().mockResolvedValue(DETAIL_HTML));
 
-    expect(mockProductUpdate).not.toHaveBeenCalled();
+    expect(mockQueryRaw).not.toHaveBeenCalled();
     expect(mockInvalidateCache).not.toHaveBeenCalled();
   });
 
@@ -453,7 +419,7 @@ describe("crawlAll", () => {
       makeLink({ id: "link-1", productId: "prod-1", productUrl: "https://shop-a.test/products/1" }),
       makeLink({ id: "link-2", productId: "prod-2", productUrl: "https://shop-a.test/products/2" }),
     ]);
-    mockProductUpdate.mockRejectedValueOnce(new Error("DB 오류"));
+    mockQueryRaw.mockRejectedValueOnce(new Error("DB 오류"));
 
     const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
 
