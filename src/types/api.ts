@@ -3,6 +3,7 @@
 // 프론트엔드(fetch)와 API Route 양쪽에서 import
 
 import type { ErrorCode } from "@/lib/api/errorCodes";
+import type { Gender, ProductApiSort, StyleApiSort } from "@/lib/domain";
 
 // ── 공통 응답 래퍼 ──
 
@@ -30,16 +31,16 @@ export interface ApiErrorResponse {
 // GET /api/styles
 export interface GetStylesParams {
   categoryId?: string;
-  gender?: "male" | "female";
+  gender?: Gender;
   color?: string;
   page: number;
   limit: number;
-  sort?: "createdAt_desc" | "celebName_asc";
+  sort?: StyleApiSort;
 }
 
 // GET /api/categories/:id/styles
 export interface GetCategoryStylesParams {
-  gender?: "male" | "female";
+  gender?: Gender;
   color?: string;
   page: number;
   limit: number;
@@ -47,7 +48,7 @@ export interface GetCategoryStylesParams {
 
 // GET /api/styles/:id/products
 export interface GetProductsParams {
-  sort?: "price" | "brand" | "similarity";
+  sort?: ProductApiSort;
 }
 
 // GET /api/products/:id/links

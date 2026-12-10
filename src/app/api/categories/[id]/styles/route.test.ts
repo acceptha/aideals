@@ -60,6 +60,19 @@ describe("GET /api/categories/:id/styles", () => {
     });
   });
 
+  it("결과가 0건이면 빈 배열과 totalPages 1을 반환한다", async () => {
+    mockGetCategoryById.mockResolvedValue({ id: "seed-cat-outer", name: "아우터" });
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
+
+    const req = new NextRequest("http://localhost:3000/api/categories/seed-cat-outer/styles");
+    const res = await GET(req, createCtx("seed-cat-outer"));
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data).toEqual([]);
+    expect(body.pagination).toEqual({ page: 1, limit: 20, total: 0, totalPages: 1 });
+  });
+
   it("존재하지 않는 카테고리면 404를 반환한다", async () => {
     mockGetCategoryById.mockResolvedValue(null);
 

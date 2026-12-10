@@ -9,6 +9,7 @@ import { getCategoryById } from "@/lib/data/categories";
 import { getStylesPage } from "@/lib/data/styles";
 import { GENDERS } from "@/lib/domain";
 import { logger } from "@/lib/logger";
+import { buildPagination } from "@/utils/pagination";
 import type { GetCategoryStylesParams } from "@/types/api";
 
 export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) => {
@@ -37,11 +38,6 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
 
   return NextResponse.json({
     data: styles,
-    pagination: {
-      page: params.page,
-      limit: params.limit,
-      total,
-      totalPages: Math.ceil(total / params.limit),
-    },
+    pagination: buildPagination(params.page, params.limit, total),
   });
 });

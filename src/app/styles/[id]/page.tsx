@@ -9,8 +9,8 @@ import { Badge } from "@/components/ui/Badge";
 import { PriceFilter } from "@/components/PriceFilter.client";
 import { ProductCompareCard } from "@/components/ProductCompareCard";
 import { ProductSortBar } from "@/components/ProductSortBar.client";
-import { getStyleById, getStyleProducts, isProductSort } from "@/lib/data/styles";
-import { GENDER_LABEL, SEASON_LABEL } from "@/lib/domain";
+import { getStyleById, getStyleProducts } from "@/lib/data/styles";
+import { DEFAULT_PRODUCT_SORT, GENDER_LABEL, SEASON_LABEL, isProductSort } from "@/lib/domain";
 import { formatPrice } from "@/utils/format";
 
 interface StyleDetailPageProps {
@@ -50,7 +50,7 @@ export const generateMetadata = async ({ params }: StyleDetailPageProps): Promis
 export default async function StyleDetailPage({ params, searchParams }: StyleDetailPageProps) {
   const { id } = await params;
   const query = await searchParams;
-  const sort = query.sort && isProductSort(query.sort) ? query.sort : "similarity";
+  const sort = query.sort && isProductSort(query.sort) ? query.sort : DEFAULT_PRODUCT_SORT;
   const priceRange = query.priceRange ?? null;
 
   const style = await loadStyle(id);

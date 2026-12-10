@@ -2,6 +2,12 @@
 
 import { Prisma } from "@prisma/client";
 import { withCache, buildCacheKey, CACHE_TTL } from "@/lib/cache";
+import {
+  DEFAULT_PRODUCT_SORT,
+  DEFAULT_STYLE_SORT,
+  type ProductSort,
+  type StyleSort,
+} from "@/lib/domain";
 import { prisma } from "@/lib/prisma";
 import { getPrioritySeasons } from "@/utils/season";
 import type { CelebStyle, SimilarProduct } from "@/types";
@@ -32,19 +38,12 @@ const PRODUCT_SELECT = {
   createdAt: true,
 } as const;
 
-/**
- * 스타일 목록 정렬.
- * - season: 현재 계절 우선 → 최신순 (기본)
- * - createdAt_desc: 최신순
- * - celebName_asc: 셀럽명 가나다순
- */
-export type StyleSort = "season" | "createdAt_desc" | "celebName_asc";
-
 export interface GetStylesPageParams {
   categoryId?: string;
   gender?: string;
   /** 쉼표로 구분한 색상 목록. 하나라도 포함하면 매칭 */
   color?: string;
+  /** 정렬 값과 의미는 `STYLE_SORTS`(src/lib/domain.ts) 참조. 생략하면 계절 우선 */
   sort?: StyleSort;
   page: number;
   limit: number;
@@ -90,7 +89,7 @@ const findSeasonSortedIds = async (
 
 /** 스타일 목록 한 페이지 + 총 건수 (필터·정렬·페이지 조건별 캐시) */
 export const getStylesPage = (params: GetStylesPageParams): Promise<StylesPage> => {
-  const sort = params.sort ?? "season";
+  const sort = params.sort ?? DEFAULT_STYLE_SORT;
   const colors = params.color ? params.color.split(",").filter(Boolean) : [];
 
   const where: Prisma.CelebStyleWhereInput = {};
@@ -146,12 +145,6 @@ export const getStyleById = (id: string): Promise<CelebStyle | null> =>
     }),
   );
 
-export const PRODUCT_SORTS = ["similarity", "price_asc", "price_desc", "brand"] as const;
-export type ProductSort = (typeof PRODUCT_SORTS)[number];
-
-export const isProductSort = (value: string): value is ProductSort =>
-  (PRODUCT_SORTS as readonly string[]).includes(value);
-
 const PRODUCT_ORDER_BY: Record<ProductSort, Prisma.SimilarProductOrderByWithRelationInput> = {
   similarity: { similarityScore: "desc" },
   price_asc: { representativePrice: "asc" },
@@ -170,7 +163,7 @@ export const getStyleProducts = (
   styleId: string,
   filter: GetStyleProductsFilter = {},
 ): Promise<SimilarProduct[]> => {
-  const sort = filter.sort ?? "similarity";
+  const sort = filter.sort ?? DEFAULT_PRODUCT_SORT;
   const cacheKey = buildCacheKey(`style:${styleId}:products`, {
     minPrice: filter.minPrice,
     maxPrice: filter.maxPrice,
