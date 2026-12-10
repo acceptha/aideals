@@ -6,6 +6,7 @@ import {
   updateProductAction,
   deleteProductAction,
 } from "../actions";
+import { formatPrice } from "@/utils/format";
 
 interface ProductRow {
   id: string;
@@ -55,9 +56,6 @@ export const ProductManager = ({ initialData, styles }: Props) => {
       else setError(null);
     });
   };
-
-  const formatPrice = (price: number) =>
-    price.toLocaleString("ko-KR") + "원";
 
   return (
     <div>

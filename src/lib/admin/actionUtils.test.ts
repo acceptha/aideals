@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { Prisma } from "@prisma/client";
+
+// ── auth mock ──
+let mockSession: unknown = { user: { id: "u1", role: "admin" } };
+vi.mock("@/lib/auth", () => ({
+  auth: () => Promise.resolve(mockSession),
+}));
+
+// ── logger mock ──
+const mockError = vi.fn();
+vi.mock("@/lib/logger", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: (...args: unknown[]) => mockError(...args) },
+}));
+
+import {
+  FormError,
+  numberField,
+  oneOf,
+  optionalText,
+  optionalUrl,
+  requiredText,
+  requiredUrl,
+  runAdminAction,
+} from "./actionUtils";
+
+const form = (fields: Record<string, string>): FormData => {
+  const formData = new FormData();
+  for (const [key, value] of Object.entries(fields)) formData.set(key, value);
+  return formData;
+};
+
+describe("runAdminAction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSession = { user: { id: "u1", role: "admin" } };
+  });
+
+  it("admin이 아니면 fn을 실행하지 않고 거부한다", async () => {
+    mockSession = { user: { id: "u2", role: "user" } };
+    const fn = vi.fn();
+
+    await expect(runAdminAction("test", fn)).resolves.toEqual({
+      success: false,
+      error: "권한이 없습니다",
+    });
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("비로그인이면 거부한다", async () => {
+    mockSession = null;
+
+    const result = await runAdminAction("test", vi.fn());
+
+    expect(result.success).toBe(false);
+  });
+
+  it("성공하면 success: true를 반환한다", async () => {
+    await expect(runAdminAction("test", async () => {})).resolves.toEqual({ success: true });
+  });
+
+  it("FormError는 메시지를 그대로 전달한다", async () => {
+    const result = await runAdminAction("test", async () => {
+      throw new FormError("가격을(를) 입력하세요");
+    });
+
+    expect(result).toEqual({ success: false, error: "가격을(를) 입력하세요" });
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it("FK 제약 위반(P2003)은 하위 데이터 안내 메시지로 변환한다", async () => {
+    const result = await runAdminAction("test", async () => {
+      throw new Prisma.PrismaClientKnownRequestError("fk", { code: "P2003", clientVersion: "5" });
+    });
+
+    expect(result.error).toContain("하위 데이터");
+  });
+
+  it("알 수 없는 에러는 로그를 남기고 내부 메시지를 노출하지 않는다", async () => {
+    const result = await runAdminAction("test", async () => {
+      throw new Error("connection refused at 10.0.0.1");
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).not.toContain("10.0.0.1");
+    expect(mockError).toHaveBeenCalledOnce();
+  });
+});
+
+describe("FormData 필드 리더", () => {
+  it("requiredText는 공백만 있으면 에러를 낸다", () => {
+    expect(requiredText(form({ name: "  아우터 " }), "name", "카테고리명")).toBe("아우터");
+    expect(() => requiredText(form({ name: "   " }), "name", "카테고리명")).toThrow(FormError);
+  });
+
+  it("optionalText는 비어 있으면 null을 반환한다", () => {
+    expect(optionalText(form({ iconUrl: "" }), "iconUrl")).toBeNull();
+    expect(optionalText(form({}), "iconUrl")).toBeNull();
+  });
+
+  it("numberField는 0을 유효한 값으로 취급한다", () => {
+    expect(numberField(form({ score: "0" }), "score", "유사도", { min: 0, max: 1 })).toBe(0);
+  });
+
+  it("numberField는 숫자가 아니거나 범위를 벗어나면 에러를 낸다", () => {
+    expect(() => numberField(form({ price: "abc" }), "price", "가격")).toThrow("숫자");
+    expect(() => numberField(form({ price: "-1" }), "price", "가격", { min: 1 })).toThrow("1 이상");
+    expect(() => numberField(form({ score: "1.5" }), "score", "유사도", { max: 1 })).toThrow("1 이하");
+    expect(() => numberField(form({ price: "10.5" }), "price", "가격", { integer: true })).toThrow("정수");
+  });
+
+  it("numberField는 비어 있으면 fallback을 쓰고, fallback이 없으면 필수로 본다", () => {
+    expect(numberField(form({}), "sortOrder", "정렬순서", { fallback: 0 })).toBe(0);
+    expect(() => numberField(form({}), "price", "가격")).toThrow("입력하세요");
+  });
+
+  it("URL 필드는 http(s)만 허용한다", () => {
+    expect(requiredUrl(form({ u: "https://www.musinsa.com/products/1" }), "u", "상품 URL")).toBe(
+      "https://www.musinsa.com/products/1",
+    );
+    expect(() => requiredUrl(form({ u: "javascript:alert(1)" }), "u", "상품 URL")).toThrow(FormError);
+    expect(() => optionalUrl(form({ u: "data:text/html,x" }), "u", "로고 URL")).toThrow(FormError);
+    expect(optionalUrl(form({ u: "" }), "u", "로고 URL")).toBeNull();
+  });
+
+  it("oneOf는 허용값이 아니면 에러를 낸다", () => {
+    expect(oneOf(form({ gender: "male" }), "gender", "성별", ["male", "female"])).toBe("male");
+    expect(() => oneOf(form({ gender: "robot" }), "gender", "성별", ["male", "female"])).toThrow(FormError);
+  });
+});

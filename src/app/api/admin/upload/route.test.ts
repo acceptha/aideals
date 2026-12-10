@@ -40,6 +40,12 @@ vi.mock("@/lib/cloudinary", () => ({
   },
 }));
 
+// ── auth mock (토큰이 없을 때 관리자 세션으로 폴백) ──
+let mockSession: unknown = null;
+vi.mock("@/lib/auth", () => ({
+  auth: () => Promise.resolve(mockSession),
+}));
+
 // ── logger mock ──
 vi.mock("@/lib/logger", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
@@ -91,6 +97,7 @@ describe("POST /api/admin/upload", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEnv.CRON_SECRET = TOKEN;
+    mockSession = null;
     mockUploadResult = undefined;
     mockCloudinary = { uploader: { upload_stream: mockUploadStream } };
   });
@@ -111,6 +118,27 @@ describe("POST /api/admin/upload", () => {
 
     expect(res.status).toBe(401);
     expect(body.code).toBe("AUTH_REQUIRED");
+  });
+
+  it("토큰이 없어도 관리자 세션이면 인증을 통과한다", async () => {
+    mockSession = { user: { id: "u1", role: "admin" } };
+
+    // 인증을 통과해 다음 단계(파일 검증)까지 진행된다
+    const res = await POST(createReq({ file: null }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("UPLOAD_NO_FILE");
+  });
+
+  it("토큰이 없고 일반 사용자 세션이면 403을 반환한다", async () => {
+    mockSession = { user: { id: "u2", role: "user" } };
+
+    const res = await POST(createReq(), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(403);
+    expect(body.code).toBe("AUTH_FORBIDDEN");
   });
 
   // ── Cloudinary 설정 ──

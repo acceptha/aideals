@@ -2,7 +2,7 @@
 // 이미지 업로드 API — 파일을 Cloudinary에 업로드하고 base URL을 반환한다.
 //
 // POST /api/admin/upload
-// Headers: { Authorization: Bearer <CRON_SECRET> }
+// 인증: Authorization: Bearer <CRON_SECRET> 또는 관리자 세션
 // Body: multipart/form-data { file: File, folder?: string, tags?: string }
 //
 // 응답: { data: { url, publicId, width, height, format, bytes } }
@@ -14,8 +14,10 @@ import { Readable } from "node:stream";
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
 import { AppError, ValidationError } from "@/lib/api/errors";
+import { hasValidCronSecret } from "@/lib/api/cronAuth";
+import { requireAdmin } from "@/lib/api/requireAdmin";
 import { cloudinary } from "@/lib/cloudinary";
-import { env } from "@/lib/env";
+import { IMAGE_FOLDERS, isImageFolder } from "@/lib/domain";
 import { logger } from "@/lib/logger";
 import type { UploadApiResponse, UploadApiErrorResponse } from "cloudinary";
 
@@ -28,24 +30,9 @@ const ALLOWED_TYPES = new Set([
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
-const ALLOWED_FOLDERS = new Set([
-  "styles",
-  "products",
-  "platforms",
-  "categories",
-]);
-
-function validateAuth(req: NextRequest): void {
-  const authHeader = req.headers.get("authorization");
-  const token = authHeader?.replace("Bearer ", "");
-
-  if (!token || token !== env.CRON_SECRET) {
-    throw AppError.fromCode("AUTH_REQUIRED", "인증이 필요합니다");
-  }
-}
-
 export const POST = withErrorHandler(async (req: NextRequest) => {
-  validateAuth(req);
+  // 운영 스크립트(Bearer CRON_SECRET) 또는 로그인한 관리자만 허용
+  if (!hasValidCronSecret(req)) await requireAdmin();
 
   if (!cloudinary) {
     throw AppError.fromCode(
@@ -81,11 +68,11 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
   }
 
   const folder = formData.get("folder")?.toString() ?? "styles";
-  if (!ALLOWED_FOLDERS.has(folder)) {
+  if (!isImageFolder(folder)) {
     throw new ValidationError(
       `허용되지 않는 폴더입니다: ${folder}`,
       "UPLOAD_INVALID_FOLDER",
-      { allowed: [...ALLOWED_FOLDERS] },
+      { allowed: [...IMAGE_FOLDERS] },
     );
   }
 

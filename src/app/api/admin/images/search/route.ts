@@ -7,20 +7,13 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
-import { AppError } from "@/lib/api/errors";
 import { parseQueryParams } from "@/lib/api/parseQueryParams";
-import { auth } from "@/lib/auth";
+import { requireAdmin } from "@/lib/api/requireAdmin";
 import { searchUnsplashPhotos } from "@/lib/unsplash";
 import type { ImageSearchParams } from "@/types/api";
 
 export const GET = withErrorHandler(async (req: NextRequest) => {
-  const session = await auth();
-  if (!session) {
-    throw AppError.fromCode("AUTH_REQUIRED", "로그인이 필요합니다");
-  }
-  if (session.user.role !== "admin") {
-    throw AppError.fromCode("AUTH_FORBIDDEN", "관리자 권한이 필요합니다");
-  }
+  await requireAdmin();
 
   const params = parseQueryParams<ImageSearchParams>(req, {
     q: { type: "string", required: true },

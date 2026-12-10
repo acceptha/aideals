@@ -9,29 +9,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
 import { AppError, ValidationError } from "@/lib/api/errors";
-import { auth } from "@/lib/auth";
+import { requireAdmin } from "@/lib/api/requireAdmin";
 import { cloudinary } from "@/lib/cloudinary";
+import { IMAGE_FOLDERS, isHttpUrl, isImageFolder, type ImageFolder } from "@/lib/domain";
 import { triggerUnsplashDownload } from "@/lib/unsplash";
 import { logger } from "@/lib/logger";
 import type { ImageImportRequest } from "@/types/api";
 
-const ALLOWED_FOLDERS = new Set([
-  "styles",
-  "products",
-  "platforms",
-  "categories",
-]);
-
-const DEFAULT_FOLDER = "styles";
+const DEFAULT_FOLDER: ImageFolder = "styles";
 
 export const POST = withErrorHandler(async (req: NextRequest) => {
-  const session = await auth();
-  if (!session) {
-    throw AppError.fromCode("AUTH_REQUIRED", "로그인이 필요합니다");
-  }
-  if (session.user.role !== "admin") {
-    throw AppError.fromCode("AUTH_FORBIDDEN", "관리자 권한이 필요합니다");
-  }
+  await requireAdmin();
 
   if (!cloudinary) {
     throw AppError.fromCode(
@@ -72,7 +60,7 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
   }
 
   // imageUrl 형식 검증 — http(s) 만 허용 (file://, javascript: 등 차단)
-  if (!/^https?:\/\//i.test(imageUrl)) {
+  if (!isHttpUrl(imageUrl)) {
     throw new ValidationError(
       "imageUrl은 http(s) URL이어야 합니다",
       "INVALID_FILTER_VALUE",
@@ -81,11 +69,11 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
   }
 
   const folder = body.folder ?? DEFAULT_FOLDER;
-  if (!ALLOWED_FOLDERS.has(folder)) {
+  if (!isImageFolder(folder)) {
     throw new ValidationError(
       `허용되지 않는 폴더입니다: ${folder}`,
       "UPLOAD_INVALID_FOLDER",
-      { allowed: [...ALLOWED_FOLDERS] },
+      { allowed: [...IMAGE_FOLDERS] },
     );
   }
 

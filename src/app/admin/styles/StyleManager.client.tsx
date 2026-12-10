@@ -8,6 +8,7 @@ import {
   updateStyleAction,
   deleteStyleAction,
 } from "../actions";
+import { GENDERS, GENDER_LABEL, SEASONS, SEASON_LABEL } from "@/lib/domain";
 import type { ImageImportResult } from "@/types/api";
 
 interface StyleRow {
@@ -31,9 +32,6 @@ interface Props {
   initialData: StyleRow[];
   categories: { id: string; name: string }[];
 }
-
-const GENDERS = ["male", "female"] as const;
-const SEASONS = ["spring", "summer", "fall", "winter"] as const;
 
 interface ImageState {
   imageUrl: string;
@@ -165,11 +163,11 @@ export const StyleManager = ({ initialData, categories }: Props) => {
             </select>
             <select name="gender" required className="rounded-md border border-gray-300 px-3 py-2 text-sm">
               <option value="">성별</option>
-              {GENDERS.map((g) => <option key={g} value={g}>{g === "male" ? "남성" : "여성"}</option>)}
+              {GENDERS.map((g) => <option key={g} value={g}>{GENDER_LABEL[g]}</option>)}
             </select>
             <select name="season" required className="rounded-md border border-gray-300 px-3 py-2 text-sm">
               <option value="">시즌</option>
-              {SEASONS.map((s) => <option key={s} value={s}>{s}</option>)}
+              {SEASONS.map((s) => <option key={s} value={s}>{SEASON_LABEL[s]}</option>)}
             </select>
             <input name="colors" placeholder="색상 (쉼표 구분)" className="rounded-md border border-gray-300 px-3 py-2 text-sm" />
           </div>
@@ -211,10 +209,10 @@ export const StyleManager = ({ initialData, categories }: Props) => {
                           {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                         </select>
                         <select name="gender" defaultValue={style.gender} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm">
-                          {GENDERS.map((g) => <option key={g} value={g}>{g === "male" ? "남성" : "여성"}</option>)}
+                          {GENDERS.map((g) => <option key={g} value={g}>{GENDER_LABEL[g]}</option>)}
                         </select>
                         <select name="season" defaultValue={style.season} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm">
-                          {SEASONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                          {SEASONS.map((s) => <option key={s} value={s}>{SEASON_LABEL[s]}</option>)}
                         </select>
                         <input name="colors" defaultValue={style.colors.join(", ")} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm" />
                         <button type="submit" disabled={isPending} className="rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">저장</button>
@@ -227,8 +225,8 @@ export const StyleManager = ({ initialData, categories }: Props) => {
                 <tr key={style.id} className="hover:bg-gray-50">
                   <td className="py-3 font-medium text-gray-900">{style.celebName}</td>
                   <td className="py-3 text-gray-500">{style.category.name}</td>
-                  <td className="py-3 text-gray-500">{style.gender === "male" ? "남성" : "여성"}</td>
-                  <td className="py-3 text-gray-500">{style.season}</td>
+                  <td className="py-3 text-gray-500">{GENDER_LABEL[style.gender] ?? style.gender}</td>
+                  <td className="py-3 text-gray-500">{SEASON_LABEL[style.season] ?? style.season}</td>
                   <td className="py-3 text-gray-500">{style.colors.join(", ")}</td>
                   <td className="py-3 text-xs text-gray-400">
                     {style.photographer ? `${style.photographer} / ${style.sourceName ?? ""}` : "-"}

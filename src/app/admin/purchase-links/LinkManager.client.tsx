@@ -6,6 +6,7 @@ import {
   updateLinkAction,
   deleteLinkAction,
 } from "../actions";
+import { formatPrice } from "@/utils/format";
 
 interface LinkRow {
   id: string;
@@ -55,9 +56,6 @@ export const LinkManager = ({ initialData, products }: Props) => {
       else setError(null);
     });
   };
-
-  const formatPrice = (price: number) =>
-    price.toLocaleString("ko-KR") + "원";
 
   return (
     <div>

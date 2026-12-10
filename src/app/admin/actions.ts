@@ -1,10 +1,21 @@
 "use server";
 
 // src/app/admin/actions.ts — 관리자 Server Actions
-// 모든 액션은 admin 권한 확인 후 data 계층 함수를 호출한다.
+// 모든 액션은 runAdminAction으로 감싸 admin 권한 확인·입력 검증·에러 변환을 통일한다.
+// 생성/수정은 같은 parse 함수를 써서 검증 규칙이 어긋나지 않게 한다.
 
 import { revalidatePath } from "next/cache";
-import { auth } from "@/lib/auth";
+import {
+  runAdminAction,
+  requiredText,
+  optionalText,
+  requiredUrl,
+  optionalUrl,
+  numberField,
+  oneOf,
+  text,
+  type ActionResult,
+} from "@/lib/admin/actionUtils";
 import {
   createCategory,
   updateCategory,
@@ -19,290 +30,140 @@ import {
   updateLink,
   deleteLink,
 } from "@/lib/data/admin";
-
-interface ActionResult {
-  success: boolean;
-  error?: string;
-}
-
-async function requireAdmin(): Promise<ActionResult | null> {
-  const session = await auth();
-  if (!session || session.user.role !== "admin") {
-    return { success: false, error: "권한이 없습니다" };
-  }
-  return null;
-}
+import { GENDERS, SEASONS } from "@/lib/domain";
 
 // ── Categories ──
 
-export async function createCategoryAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
+const parseCategory = (formData: FormData) => ({
+  name: requiredText(formData, "name", "카테고리명"),
+  iconUrl: optionalText(formData, "iconUrl"),
+  sortOrder: numberField(formData, "sortOrder", "정렬순서", { integer: true, fallback: 0 }),
+});
 
-  const name = formData.get("name") as string;
-  if (!name?.trim()) return { success: false, error: "카테고리명을 입력하세요" };
-
-  await createCategory({
-    name: name.trim(),
-    iconUrl: (formData.get("iconUrl") as string) || undefined,
-    sortOrder: Number(formData.get("sortOrder")) || 0,
+export async function createCategoryAction(formData: FormData): Promise<ActionResult> {
+  return runAdminAction("createCategory", async () => {
+    await createCategory(parseCategory(formData));
+    revalidatePath("/admin/categories");
   });
-  revalidatePath("/admin/categories");
-  return { success: true };
 }
 
-export async function updateCategoryAction(
-  id: string,
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  const name = formData.get("name") as string;
-  if (!name?.trim()) return { success: false, error: "카테고리명을 입력하세요" };
-
-  await updateCategory(id, {
-    name: name.trim(),
-    iconUrl: (formData.get("iconUrl") as string) || undefined,
-    sortOrder: Number(formData.get("sortOrder")) || 0,
+export async function updateCategoryAction(id: string, formData: FormData): Promise<ActionResult> {
+  return runAdminAction("updateCategory", async () => {
+    await updateCategory(id, parseCategory(formData));
+    revalidatePath("/admin/categories");
   });
-  revalidatePath("/admin/categories");
-  return { success: true };
 }
 
 export async function deleteCategoryAction(id: string): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  try {
+  return runAdminAction("deleteCategory", async () => {
     await deleteCategory(id);
-  } catch {
-    return { success: false, error: "하위 스타일이 있어 삭제할 수 없습니다" };
-  }
-  revalidatePath("/admin/categories");
-  return { success: true };
+    revalidatePath("/admin/categories");
+  });
 }
 
 // ── Styles ──
 
-/** FormData에서 출처 메타데이터 4개를 읽어 nullable 객체로 반환 */
-function readSourceMeta(formData: FormData) {
-  const sourceUrl = ((formData.get("sourceUrl") as string) ?? "").trim();
-  const photographer = ((formData.get("photographer") as string) ?? "").trim();
-  const sourceName = ((formData.get("sourceName") as string) ?? "").trim();
-  const licenseType = ((formData.get("licenseType") as string) ?? "").trim();
-  return {
-    sourceUrl: sourceUrl || null,
-    photographer: photographer || null,
-    sourceName: sourceName || null,
-    licenseType: licenseType || null,
-  };
+const parseStyle = (formData: FormData) => ({
+  celebName: requiredText(formData, "celebName", "셀럽명"),
+  imageUrl: requiredUrl(formData, "imageUrl", "이미지 URL"),
+  categoryId: requiredText(formData, "categoryId", "카테고리"),
+  gender: oneOf(formData, "gender", "성별", GENDERS),
+  season: oneOf(formData, "season", "시즌", SEASONS),
+  colors: text(formData, "colors")
+    .split(",")
+    .map((color) => color.trim())
+    .filter(Boolean),
+  sourceUrl: optionalUrl(formData, "sourceUrl", "출처 URL"),
+  photographer: optionalText(formData, "photographer"),
+  sourceName: optionalText(formData, "sourceName"),
+  licenseType: optionalText(formData, "licenseType"),
+});
+
+export async function createStyleAction(formData: FormData): Promise<ActionResult> {
+  return runAdminAction("createStyle", async () => {
+    await createStyle(parseStyle(formData));
+    revalidatePath("/admin/styles");
+  });
 }
 
-export async function createStyleAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  const celebName = formData.get("celebName") as string;
-  const imageUrl = formData.get("imageUrl") as string;
-  const categoryId = formData.get("categoryId") as string;
-  const gender = formData.get("gender") as string;
-  const season = formData.get("season") as string;
-  const colorsRaw = formData.get("colors") as string;
-
-  if (!celebName?.trim()) return { success: false, error: "셀럽명을 입력하세요" };
-  if (!imageUrl?.trim()) return { success: false, error: "이미지 URL을 입력하세요" };
-  if (!categoryId) return { success: false, error: "카테고리를 선택하세요" };
-  if (!gender) return { success: false, error: "성별을 선택하세요" };
-  if (!season) return { success: false, error: "시즌을 선택하세요" };
-
-  const colors = colorsRaw
-    ? colorsRaw.split(",").map((c) => c.trim()).filter(Boolean)
-    : [];
-
-  await createStyle({
-    celebName: celebName.trim(),
-    imageUrl: imageUrl.trim(),
-    categoryId,
-    colors,
-    gender,
-    season,
-    ...readSourceMeta(formData),
+export async function updateStyleAction(id: string, formData: FormData): Promise<ActionResult> {
+  return runAdminAction("updateStyle", async () => {
+    await updateStyle(id, parseStyle(formData));
+    revalidatePath("/admin/styles");
   });
-  revalidatePath("/admin/styles");
-  return { success: true };
-}
-
-export async function updateStyleAction(
-  id: string,
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  const celebName = formData.get("celebName") as string;
-  if (!celebName?.trim()) return { success: false, error: "셀럽명을 입력하세요" };
-
-  const colorsRaw = formData.get("colors") as string;
-  const colors = colorsRaw
-    ? colorsRaw.split(",").map((c) => c.trim()).filter(Boolean)
-    : [];
-
-  await updateStyle(id, {
-    celebName: celebName.trim(),
-    imageUrl: (formData.get("imageUrl") as string) || undefined,
-    categoryId: (formData.get("categoryId") as string) || undefined,
-    colors,
-    gender: (formData.get("gender") as string) || undefined,
-    season: (formData.get("season") as string) || undefined,
-    ...readSourceMeta(formData),
-  });
-  revalidatePath("/admin/styles");
-  return { success: true };
 }
 
 export async function deleteStyleAction(id: string): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  try {
+  return runAdminAction("deleteStyle", async () => {
     await deleteStyle(id);
-  } catch {
-    return { success: false, error: "하위 상품이 있어 삭제할 수 없습니다" };
-  }
-  revalidatePath("/admin/styles");
-  return { success: true };
+    revalidatePath("/admin/styles");
+  });
 }
 
 // ── Products ──
 
-export async function createProductAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
+const parseProduct = (formData: FormData) => ({
+  brandName: requiredText(formData, "brandName", "브랜드명"),
+  productName: requiredText(formData, "productName", "상품명"),
+  productImageUrl: requiredUrl(formData, "productImageUrl", "이미지 URL"),
+  representativePrice: numberField(formData, "representativePrice", "대표가격", { integer: true, min: 0 }),
+  similarityScore: numberField(formData, "similarityScore", "유사도", { min: 0, max: 1, fallback: 0 }),
+});
 
-  const styleId = formData.get("styleId") as string;
-  const brandName = formData.get("brandName") as string;
-  const productName = formData.get("productName") as string;
-  const productImageUrl = formData.get("productImageUrl") as string;
-  const representativePrice = Number(formData.get("representativePrice"));
-  const similarityScore = Number(formData.get("similarityScore")) || 0;
-
-  if (!styleId) return { success: false, error: "스타일을 선택하세요" };
-  if (!brandName?.trim()) return { success: false, error: "브랜드명을 입력하세요" };
-  if (!productName?.trim()) return { success: false, error: "상품명을 입력하세요" };
-  if (!productImageUrl?.trim()) return { success: false, error: "이미지 URL을 입력하세요" };
-  if (!representativePrice) return { success: false, error: "가격을 입력하세요" };
-
-  await createProduct({
-    styleId,
-    brandName: brandName.trim(),
-    productName: productName.trim(),
-    productImageUrl: productImageUrl.trim(),
-    representativePrice,
-    similarityScore,
+export async function createProductAction(formData: FormData): Promise<ActionResult> {
+  return runAdminAction("createProduct", async () => {
+    await createProduct({
+      styleId: requiredText(formData, "styleId", "스타일"),
+      ...parseProduct(formData),
+    });
+    revalidatePath("/admin/products");
   });
-  revalidatePath("/admin/products");
-  return { success: true };
 }
 
-export async function updateProductAction(
-  id: string,
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  const brandName = formData.get("brandName") as string;
-  if (!brandName?.trim()) return { success: false, error: "브랜드명을 입력하세요" };
-
-  await updateProduct(id, {
-    brandName: brandName.trim(),
-    productName: ((formData.get("productName") as string) || "").trim() || undefined,
-    productImageUrl: ((formData.get("productImageUrl") as string) || "").trim() || undefined,
-    representativePrice: Number(formData.get("representativePrice")) || undefined,
-    similarityScore: Number(formData.get("similarityScore")) || undefined,
+export async function updateProductAction(id: string, formData: FormData): Promise<ActionResult> {
+  return runAdminAction("updateProduct", async () => {
+    await updateProduct(id, parseProduct(formData));
+    revalidatePath("/admin/products");
   });
-  revalidatePath("/admin/products");
-  return { success: true };
 }
 
 export async function deleteProductAction(id: string): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  try {
+  return runAdminAction("deleteProduct", async () => {
     await deleteProduct(id);
-  } catch {
-    return { success: false, error: "하위 구매처가 있어 삭제할 수 없습니다" };
-  }
-  revalidatePath("/admin/products");
-  return { success: true };
+    revalidatePath("/admin/products");
+  });
 }
 
 // ── Purchase Links ──
 
-export async function createLinkAction(
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
+const parseLink = (formData: FormData) => ({
+  platformName: requiredText(formData, "platformName", "플랫폼명"),
+  platformLogoUrl: optionalUrl(formData, "platformLogoUrl", "로고 URL"),
+  price: numberField(formData, "price", "가격", { integer: true, min: 1 }),
+  productUrl: requiredUrl(formData, "productUrl", "상품 URL"),
+  inStock: text(formData, "inStock") !== "false",
+});
 
-  const productId = formData.get("productId") as string;
-  const platformName = formData.get("platformName") as string;
-  const price = Number(formData.get("price"));
-  const productUrl = formData.get("productUrl") as string;
-
-  if (!productId) return { success: false, error: "상품을 선택하세요" };
-  if (!platformName?.trim()) return { success: false, error: "플랫폼명을 입력하세요" };
-  if (!price) return { success: false, error: "가격을 입력하세요" };
-  if (!productUrl?.trim()) return { success: false, error: "상품 URL을 입력하세요" };
-
-  await createLink({
-    productId,
-    platformName: platformName.trim(),
-    platformLogoUrl: ((formData.get("platformLogoUrl") as string) || "").trim() || undefined,
-    price,
-    currency: (formData.get("currency") as string) || "KRW",
-    productUrl: productUrl.trim(),
-    inStock: formData.get("inStock") === "true",
+export async function createLinkAction(formData: FormData): Promise<ActionResult> {
+  return runAdminAction("createLink", async () => {
+    await createLink({
+      productId: requiredText(formData, "productId", "상품"),
+      ...parseLink(formData),
+    });
+    revalidatePath("/admin/purchase-links");
   });
-  revalidatePath("/admin/purchase-links");
-  return { success: true };
 }
 
-export async function updateLinkAction(
-  id: string,
-  formData: FormData,
-): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  const platformName = formData.get("platformName") as string;
-  if (!platformName?.trim()) return { success: false, error: "플랫폼명을 입력하세요" };
-
-  await updateLink(id, {
-    platformName: platformName.trim(),
-    platformLogoUrl: ((formData.get("platformLogoUrl") as string) || "").trim() || undefined,
-    price: Number(formData.get("price")) || undefined,
-    currency: (formData.get("currency") as string) || undefined,
-    productUrl: ((formData.get("productUrl") as string) || "").trim() || undefined,
-    inStock: formData.has("inStock") ? formData.get("inStock") === "true" : undefined,
+export async function updateLinkAction(id: string, formData: FormData): Promise<ActionResult> {
+  return runAdminAction("updateLink", async () => {
+    await updateLink(id, parseLink(formData));
+    revalidatePath("/admin/purchase-links");
   });
-  revalidatePath("/admin/purchase-links");
-  return { success: true };
 }
 
 export async function deleteLinkAction(id: string): Promise<ActionResult> {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
-  await deleteLink(id);
-  revalidatePath("/admin/purchase-links");
-  return { success: true };
+  return runAdminAction("deleteLink", async () => {
+    await deleteLink(id);
+    revalidatePath("/admin/purchase-links");
+  });
 }

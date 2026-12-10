@@ -9,7 +9,7 @@ export default defineConfig({
     exclude: ["node_modules", ".next"],
     coverage: {
       provider: "v8",
-      include: ["src/lib/scraper/**", "src/lib/api/**", "src/utils/**"],
+      include: ["src/lib/scraper/**", "src/lib/api/**", "src/lib/admin/**", "src/utils/**"],
       exclude: ["**/*.test.ts", "**/*.d.ts"],
     },
   },
