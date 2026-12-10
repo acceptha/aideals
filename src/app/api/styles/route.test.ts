@@ -172,6 +172,22 @@ describe("GET /api/styles", () => {
     expect(mockGetStylesPage).not.toHaveBeenCalled();
   });
 
+  it("data 계층이 예상치 못한 에러를 던지면 내부 메시지 없이 500 표준 에러를 반환한다", async () => {
+    mockGetStylesPage.mockRejectedValue(new Error("connect ECONNREFUSED postgres://admin:pw@db.internal:5432"));
+
+    const res = await GET(new NextRequest("http://localhost:3000/api/styles"), mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(500);
+    // 표준 에러 본문만 내보내고 내부 에러 메시지(접속 정보 등)는 노출하지 않는다
+    expect(body).toEqual({
+      status: 500,
+      code: "INTERNAL_SERVER_ERROR",
+      message: "서버 내부 오류가 발생했습니다",
+    });
+    expect(JSON.stringify(body)).not.toContain("db.internal");
+  });
+
   it("page가 빈 값이면 기본값 1로 조회한다", async () => {
     mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
 

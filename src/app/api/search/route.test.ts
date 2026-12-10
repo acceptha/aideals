@@ -112,6 +112,42 @@ describe("GET /api/search", () => {
     expect(body.code).toBe("INVALID_FILTER_VALUE");
   });
 
+  it("앞뒤 공백을 제거한 검색어로 searchAll을 호출한다", async () => {
+    mockSearchAll.mockResolvedValue({ celebStyles: [], products: [] });
+
+    const req = new NextRequest("http://localhost:3000/api/search?q=%20ZARA%20%20");
+    await GET(req, mockCtx);
+
+    expect(mockSearchAll).toHaveBeenCalledWith("ZARA", undefined);
+  });
+
+  it("q가 없고 type도 잘못됐으면 검색하지 않고 400을 반환한다", async () => {
+    const req = new NextRequest("http://localhost:3000/api/search?type=invalid");
+    const res = await GET(req, mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.status).toBe(400);
+    expect(mockSearchAll).not.toHaveBeenCalled();
+  });
+
+  it("data 계층이 예상치 못한 에러를 던지면 내부 메시지 없이 500 표준 에러를 반환한다", async () => {
+    mockSearchAll.mockRejectedValue(new Error("connect ECONNREFUSED postgres://admin:pw@db.internal:5432"));
+
+    const req = new NextRequest("http://localhost:3000/api/search?q=ZARA");
+    const res = await GET(req, mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(500);
+    // 표준 에러 본문만 내보내고 내부 에러 메시지(접속 정보 등)는 노출하지 않는다
+    expect(body).toEqual({
+      status: 500,
+      code: "INTERNAL_SERVER_ERROR",
+      message: "서버 내부 오류가 발생했습니다",
+    });
+    expect(JSON.stringify(body)).not.toContain("db.internal");
+  });
+
   it("검색 결과가 없으면 빈 배열을 반환한다", async () => {
     mockSearchAll.mockResolvedValue({ celebStyles: [], products: [] });
 

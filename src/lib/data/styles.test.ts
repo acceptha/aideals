@@ -320,11 +320,70 @@ describe("getStyleProducts 가격대 필터", () => {
     },
   );
 
+  it("minPrice=0을 줘도 대표가격 0(구매처 없음)은 제외한다", async () => {
+    await getStyleProducts("style-1", { minPrice: 0 });
+
+    expect(lastPriceWhere()).toEqual({ gt: 0, gte: 0 });
+    expect(matches(lastPriceWhere(), 0)).toBe(false);
+    expect(matches(lastPriceWhere(), 1)).toBe(true);
+  });
+
   it("경계 가격은 그 값으로 시작하는 구간에 속한다", async () => {
     await getStyleProducts("style-1", BUCKETS[0]);
     expect(matches(lastPriceWhere(), 30000)).toBe(false);
 
     await getStyleProducts("style-1", BUCKETS[1]);
     expect(matches(lastPriceWhere(), 30000)).toBe(true);
+  });
+});
+
+describe("getStyleProducts 정렬", () => {
+  const lastOrderBy = (): unknown => {
+    const call = mockProductFindMany.mock.calls.at(-1);
+    if (!call) throw new Error("similarProduct.findMany가 호출되지 않았다");
+    return (call[0] as { orderBy: unknown }).orderBy;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockProductFindMany.mockResolvedValue([]);
+  });
+
+  it.each([
+    ["similarity", { similarityScore: "desc" }],
+    ["price_asc", { representativePrice: "asc" }],
+    ["price_desc", { representativePrice: "desc" }],
+    ["brand", { brandName: "asc" }],
+  ] as const)("sort=%s는 해당 기준으로 정렬하고 id로 순서를 고정한다", async (sort, expected) => {
+    await getStyleProducts("style-1", { sort });
+
+    expect(lastOrderBy()).toEqual([expected, { id: "asc" }]);
+  });
+
+  it("sort를 생략하면 유사도 내림차순으로 조회하고 similarity와 같은 캐시 키를 쓴다", async () => {
+    await getStyleProducts("style-1");
+    const defaultKey = lastCacheKey();
+
+    expect(lastOrderBy()).toEqual([{ similarityScore: "desc" }, { id: "asc" }]);
+
+    await getStyleProducts("style-1", { sort: "similarity" });
+    expect(lastCacheKey()).toBe(defaultKey);
+  });
+
+  it("정렬과 가격대가 다르면 캐시 키가 다르다", async () => {
+    const keys: string[] = [];
+    for (const filter of [
+      { sort: "similarity" },
+      { sort: "price_asc" },
+      { sort: "price_desc" },
+      { sort: "brand" },
+      { sort: "brand", minPrice: 0 },
+      { sort: "brand", minPrice: 0, maxPrice: 30000 },
+    ] as const) {
+      await getStyleProducts("style-1", filter);
+      keys.push(lastCacheKey());
+    }
+
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });
