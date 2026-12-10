@@ -20,6 +20,11 @@ export type ScraperPlatform = "wconcept";
 export interface PlatformScraper {
   /** 플랫폼 식별자 */
   platform: ScraperPlatform;
+  /**
+   * 크롤러가 요청해도 되는 호스트 (정확히 일치, 소문자). 서브도메인은 자동으로 포함되지 않으므로
+   * `www.`·`m.` 등은 실제 응답으로 검증한 것만 각각 적는다. 목록에 없는 호스트의 링크는 요청하지 않는다.
+   */
+  allowedHosts: string[];
   /** 단일 상품 상세 페이지 HTML에서 가격·재고 파싱. 가격을 읽지 못하면 null */
   parseProductDetail(html: string): ScrapedPrice | null;
 }

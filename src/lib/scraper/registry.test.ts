@@ -33,6 +33,25 @@ describe("getScraperByPlatform", () => {
   });
 });
 
+describe("allowedHosts", () => {
+  it("등록된 모든 스크래퍼는 소문자 호스트 이름만 담은 허용 목록을 가진다", () => {
+    for (const name of getSupportedPlatforms()) {
+      const hosts = getScraperByPlatform(name)?.allowedHosts ?? [];
+
+      expect(hosts.length, name).toBeGreaterThan(0);
+      for (const host of hosts) {
+        // 스킴·경로·포트·와일드카드 없이 호스트 이름 그대로여야 URL의 hostname과 정확히 비교된다
+        expect(new URL(`https://${host}`).hostname, host).toBe(host);
+        expect(host, host).toMatch(/^[a-z0-9.-]+\.[a-z]+$/);
+      }
+    }
+  });
+
+  it("W컨셉은 실제 응답으로 검증한 상품 상세 호스트만 허용한다", () => {
+    expect(wconceptScraper.allowedHosts).toEqual(["www.wconcept.co.kr"]);
+  });
+});
+
 describe("getSupportedPlatforms", () => {
   it("목록의 모든 이름은 소문자이고 스크래퍼로 연결된다", () => {
     const platforms = getSupportedPlatforms();
