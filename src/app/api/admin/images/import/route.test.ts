@@ -121,6 +121,73 @@ describe("POST /api/admin/images/import", () => {
     expect(body.code).toBe("MISSING_REQUIRED_FIELD");
   });
 
+  it.each([
+    ["배열", [VALID_BODY]],
+    ["null", null],
+    ["문자열", "text"],
+    ["숫자", 1],
+  ])("본문이 객체가 아니면(%s) 400을 반환한다", async (_label, payload) => {
+    const res = await POST(createReq(payload), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("MISSING_REQUIRED_FIELD");
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  it("imageUrl이 문자열이 아니면 500이 아니라 400을 반환한다", async () => {
+    const res = await POST(createReq({ ...VALID_BODY, imageUrl: 123 }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("INVALID_FILTER_VALUE");
+    expect(body.details.field).toBe("imageUrl");
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  it.each(["sourceUrl", "photographer", "sourceName", "licenseType", "downloadTracker", "folder"])(
+    "%s가 문자열이 아니면 400을 반환한다",
+    async (field) => {
+      const res = await POST(createReq({ ...VALID_BODY, [field]: { a: 1 } }), dummyCtx);
+      const body = await res.json();
+
+      expect(res.status).toBe(400);
+      expect(body.details.field).toBe(field);
+      expect(mockUpload).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "not a url"])(
+    "http(s)가 아닌 sourceUrl(%s)은 400을 반환한다",
+    async (sourceUrl) => {
+      const res = await POST(createReq({ ...VALID_BODY, sourceUrl }), dummyCtx);
+      const body = await res.json();
+
+      expect(res.status).toBe(400);
+      expect(body.code).toBe("INVALID_FILTER_VALUE");
+      expect(body.details.field).toBe("sourceUrl");
+      expect(mockUpload).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sourceName이 100자를 넘으면 400을 반환한다 (Cloudinary 태그로 쓰이는 값)", async () => {
+    const res = await POST(createReq({ ...VALID_BODY, sourceName: "a".repeat(101) }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("INVALID_FILTER_VALUE");
+    expect(body.details.field).toBe("sourceName");
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  it("photographer가 200자를 넘으면 400을 반환한다", async () => {
+    const res = await POST(createReq({ ...VALID_BODY, photographer: "a".repeat(201) }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.details.field).toBe("photographer");
+  });
+
   it("필수 필드가 없으면 400과 필드명을 반환한다", async () => {
     const res = await POST(createReq({ ...VALID_BODY, photographer: " " }), dummyCtx);
     const body = await res.json();
@@ -185,6 +252,27 @@ describe("POST /api/admin/images/import", () => {
       VALID_BODY.imageUrl,
       expect.objectContaining({ timeout: 20_000 }),
     );
+  });
+
+  it("Cloudinary 호출에 허용 형식(allowed_formats)을 전달한다", async () => {
+    mockUpload.mockResolvedValue(UPLOAD_RESULT);
+
+    await POST(createReq(VALID_BODY), dummyCtx);
+
+    expect(mockUpload).toHaveBeenCalledWith(
+      VALID_BODY.imageUrl,
+      expect.objectContaining({ allowed_formats: ["jpg", "png", "webp", "avif"] }),
+    );
+  });
+
+  it("licenseType이 없으면 null로 응답한다", async () => {
+    mockUpload.mockResolvedValue(UPLOAD_RESULT);
+
+    const res = await POST(createReq({ ...VALID_BODY, licenseType: undefined }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.licenseType).toBeNull();
   });
 
   it("Cloudinary가 시간 초과되면 502 UPLOAD_FAILED를 반환한다", async () => {

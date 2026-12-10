@@ -56,15 +56,32 @@ import { POST } from "./route";
 const TOKEN = "test-secret-1234567890";
 const dummyCtx: RouteContext = { params: Promise.resolve({}) };
 
+// 형식별 실제 파일 시그니처 (매직 넘버)
+const JPEG_HEADER = [0xff, 0xd8, 0xff, 0xe0];
+const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+// 기본은 JPEG 시그니처로 시작하는 파일. content를 주면 그 내용 그대로 만든다.
 function createFile(
-  options?: Partial<{ name: string; type: string; sizeBytes: number }>,
+  options?: Partial<{
+    name: string;
+    type: string;
+    sizeBytes: number;
+    header: number[];
+    content: string;
+  }>,
 ): File {
   const {
     name = "test.jpg",
     type = "image/jpeg",
     sizeBytes = 100,
+    header = JPEG_HEADER,
+    content,
   } = options ?? {};
-  return new File([new Uint8Array(sizeBytes)], name, { type });
+  if (content !== undefined) return new File([content], name, { type });
+
+  const bytes = new Uint8Array(sizeBytes);
+  bytes.set(header.slice(0, sizeBytes));
+  return new File([bytes], name, { type });
 }
 
 function createReq(options?: {
@@ -174,6 +191,89 @@ describe("POST /api/admin/upload", () => {
     expect(res.status).toBe(400);
     expect(body.code).toBe("UPLOAD_INVALID_TYPE");
     expect(body.details.allowed).toContain("image/jpeg");
+  });
+
+  it("image/png로 선언했지만 내용이 SVG면 400을 반환하고 Cloudinary를 호출하지 않는다", async () => {
+    const file = createFile({
+      name: "evil.png",
+      type: "image/png",
+      content: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    });
+
+    const res = await POST(createReq({ token: TOKEN, file }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("UPLOAD_INVALID_TYPE");
+    expect(body.details).toMatchObject({ declared: "image/png", detected: null });
+    expect(mockUploadStream).not.toHaveBeenCalled();
+  });
+
+  it("image/jpeg로 선언했지만 내용이 HTML이면 400을 반환하고 Cloudinary를 호출하지 않는다", async () => {
+    const file = createFile({
+      content: "<!DOCTYPE html><html><body><script>alert(1)</script></body></html>",
+    });
+
+    const res = await POST(createReq({ token: TOKEN, file }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("UPLOAD_INVALID_TYPE");
+    expect(mockUploadStream).not.toHaveBeenCalled();
+  });
+
+  it("허용 타입으로 선언했지만 내용이 GIF면 400을 반환한다", async () => {
+    const file = createFile({ type: "image/png", content: "GIF89a" + "\0".repeat(20) });
+
+    const res = await POST(createReq({ token: TOKEN, file }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("UPLOAD_INVALID_TYPE");
+    expect(mockUploadStream).not.toHaveBeenCalled();
+  });
+
+  it("빈 파일이면 400을 반환한다", async () => {
+    const file = createFile({ sizeBytes: 0 });
+
+    const res = await POST(createReq({ token: TOKEN, file }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("UPLOAD_INVALID_TYPE");
+    expect(mockUploadStream).not.toHaveBeenCalled();
+  });
+
+  it("PNG 시그니처 파일은 통과한다", async () => {
+    mockUploadResult = { secure_url: "u", public_id: "p", width: 1, height: 1, format: "png", bytes: 1 };
+    const file = createFile({ name: "ok.png", type: "image/png", header: PNG_HEADER });
+
+    const res = await POST(createReq({ token: TOKEN, file }), dummyCtx);
+
+    expect(res.status).toBe(200);
+    expect(mockUploadStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("태그가 20개를 넘으면 400을 반환한다", async () => {
+    const tags = Array.from({ length: 21 }, (_, i) => `t${i}`).join(",");
+
+    const res = await POST(createReq({ token: TOKEN, tags }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("INVALID_FILTER_VALUE");
+    expect(body.details.field).toBe("tags");
+    expect(mockUploadStream).not.toHaveBeenCalled();
+  });
+
+  it("태그 하나가 100자를 넘으면 400을 반환한다", async () => {
+    const res = await POST(createReq({ token: TOKEN, tags: `ok,${"a".repeat(101)}` }), dummyCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("INVALID_FILTER_VALUE");
+    expect(body.details.field).toBe("tags");
+    expect(mockUploadStream).not.toHaveBeenCalled();
   });
 
   it("파일 크기가 10MB를 초과하면 413을 반환한다", async () => {
@@ -288,6 +388,17 @@ describe("POST /api/admin/upload", () => {
 
     expect(mockUploadStream).toHaveBeenCalledWith(
       expect.objectContaining({ timeout: 20_000 }),
+      expect.any(Function),
+    );
+  });
+
+  it("Cloudinary 호출에 허용 형식(allowed_formats)을 전달한다", async () => {
+    mockUploadResult = { secure_url: "u", public_id: "p", width: 1, height: 1, format: "jpg", bytes: 1 };
+
+    await POST(createReq({ token: TOKEN }), dummyCtx);
+
+    expect(mockUploadStream).toHaveBeenCalledWith(
+      expect.objectContaining({ allowed_formats: ["jpg", "png", "webp", "avif"] }),
       expect.any(Function),
     );
   });
