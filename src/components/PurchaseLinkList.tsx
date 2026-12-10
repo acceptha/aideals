@@ -1,14 +1,11 @@
 // src/components/PurchaseLinkList.tsx — Server Component
 
 import { CloudinaryImage } from "@/components/CloudinaryImage";
+import { formatPrice } from "@/utils/format";
 import type { PurchaseLink } from "@/types";
 
 interface PurchaseLinkListProps {
   links: PurchaseLink[];
-}
-
-function formatPrice(price: number): string {
-  return price.toLocaleString("ko-KR") + "원";
 }
 
 export const PurchaseLinkList = ({ links }: PurchaseLinkListProps) => {
@@ -21,12 +18,14 @@ export const PurchaseLinkList = ({ links }: PurchaseLinkListProps) => {
     );
   }
 
-  const lowestPrice = Math.min(...links.map((l) => l.price));
+  // 최저가는 구매 가능한(재고 있는) 링크 중에서만 고른다
+  const inStockPrices = links.filter((link) => link.inStock).map((link) => link.price);
+  const lowestPrice = inStockPrices.length > 0 ? Math.min(...inStockPrices) : null;
 
   return (
     <ul className="flex flex-col gap-2">
       {links.map((link) => {
-        const isLowest = link.price === lowestPrice;
+        const isLowest = link.inStock && link.price === lowestPrice;
 
         return (
           <li key={link.id}>

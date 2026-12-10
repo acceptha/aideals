@@ -3,21 +3,8 @@
 import Link from "next/link";
 import { CloudinaryImage } from "@/components/CloudinaryImage";
 import { Badge } from "@/components/ui/Badge";
+import { GENDER_LABEL, SEASON_LABEL } from "@/lib/domain";
 import type { CelebStyle } from "@/types";
-
-const GENDER_LABEL: Record<string, string> = {
-  male: "남성",
-  female: "여성",
-  unisex: "공용",
-};
-
-const SEASON_LABEL: Record<string, string> = {
-  spring: "봄",
-  summer: "여름",
-  fall: "가을",
-  winter: "겨울",
-  all: "사계절",
-};
 
 interface StyleCardProps {
   style: CelebStyle;

@@ -2,14 +2,11 @@
 
 import Link from "next/link";
 import { CloudinaryImage } from "@/components/CloudinaryImage";
+import { formatPrice } from "@/utils/format";
 import type { SimilarProduct } from "@/types";
 
 interface ProductCompareCardProps {
   product: SimilarProduct;
-}
-
-function formatPrice(price: number): string {
-  return price.toLocaleString("ko-KR") + "원";
 }
 
 export const ProductCompareCard = ({ product }: ProductCompareCardProps) => {

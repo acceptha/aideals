@@ -8,7 +8,9 @@ import { Badge } from "@/components/ui/Badge";
 import { PriceFilter } from "@/components/PriceFilter.client";
 import { ProductCompareCard } from "@/components/ProductCompareCard";
 import { ProductSortBar } from "@/components/ProductSortBar.client";
-import { getStyleById, getStyleProducts } from "@/lib/data/styles";
+import { getStyleById, getStyleProducts, isProductSort } from "@/lib/data/styles";
+import { GENDER_LABEL, SEASON_LABEL } from "@/lib/domain";
+import { formatPrice } from "@/utils/format";
 
 interface StyleDetailPageProps {
   params: Promise<{ id: string }>;
@@ -18,28 +20,19 @@ interface StyleDetailPageProps {
   }>;
 }
 
-const GENDER_LABEL: Record<string, string> = {
-  male: "남성",
-  female: "여성",
-  unisex: "공용",
+/** "30000-50000", "200000-" 형태의 가격대를 파싱한다. 숫자가 아니면 해당 경계는 무시한다 */
+const parsePriceRange = (range: string | null): { minPrice?: number; maxPrice?: number } => {
+  if (!range) return {};
+  const [minStr = "", maxStr = ""] = range.split("-");
+  const toPrice = (value: string): number | undefined =>
+    /^\d+$/.test(value) ? Number(value) : undefined;
+  return { minPrice: toPrice(minStr), maxPrice: toPrice(maxStr) };
 };
-
-const SEASON_LABEL: Record<string, string> = {
-  spring: "봄",
-  summer: "여름",
-  fall: "가을",
-  winter: "겨울",
-  all: "사계절",
-};
-
-function formatPrice(price: number): string {
-  return price.toLocaleString("ko-KR") + "원";
-}
 
 export default async function StyleDetailPage({ params, searchParams }: StyleDetailPageProps) {
   const { id } = await params;
   const query = await searchParams;
-  const sort = query.sort ?? "similarity";
+  const sort = query.sort && isProductSort(query.sort) ? query.sort : "similarity";
   const priceRange = query.priceRange ?? null;
 
   const style = await getStyleById(id);
@@ -47,15 +40,8 @@ export default async function StyleDetailPage({ params, searchParams }: StyleDet
     notFound();
   }
 
-  let minPrice: number | undefined;
-  let maxPrice: number | undefined;
-  if (priceRange) {
-    const [minStr, maxStr] = priceRange.split("-");
-    minPrice = minStr ? parseInt(minStr, 10) : undefined;
-    maxPrice = maxStr ? parseInt(maxStr, 10) : undefined;
-  }
-
-  const products = await getStyleProducts(id, { minPrice, maxPrice, sort });
+  const products = await getStyleProducts(id, { ...parsePriceRange(priceRange), sort });
+  const prices = products.map((product) => product.representativePrice);
 
   return (
     <div className="flex flex-col gap-6">
@@ -144,8 +130,7 @@ export default async function StyleDetailPage({ params, searchParams }: StyleDet
           <>
             {/* 가격 범위 요약 */}
             <p className="text-sm text-gray-500">
-              {formatPrice(Math.min(...products.map((p) => p.representativePrice)))} ~{" "}
-              {formatPrice(Math.max(...products.map((p) => p.representativePrice)))}
+              {formatPrice(Math.min(...prices))} ~ {formatPrice(Math.max(...prices))}
             </p>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
               {products.map((product) => (

@@ -46,33 +46,48 @@ export const resetCacheCircuit = (): void => {
 };
 
 /**
+ * JSON 직렬화를 거친 뒤의 타입. Date는 ISO 문자열이 된다.
+ * 캐시 히트(역직렬화된 값)와 미스(DB 값)의 형태가 달라지지 않도록
+ * withCache는 항상 이 형태로 반환한다.
+ */
+export type Serialized<T> = T extends Date
+  ? string
+  : T extends (infer U)[]
+    ? Serialized<U>[]
+    : T extends object
+      ? { [K in keyof T]: Serialized<T[K]> }
+      : T;
+
+const serialize = <T>(data: T): Serialized<T> =>
+  (data === undefined ? data : JSON.parse(JSON.stringify(data))) as Serialized<T>;
+
+/**
  * Redis 캐시 래퍼.
  * 캐시에 데이터가 있으면 반환, 없으면 fetcher 실행 후 캐시에 저장.
  *
- * 주의: JSON 직렬화를 거치므로 Date 객체는 string으로 반환된다.
- * 소비 측에서 Date 필드 사용 시 new Date()로 감싸야 한다.
- * TODO: Date 필드가 많아지면 역직렬화 유틸 도입 검토
+ * 반환값은 캐시 여부와 무관하게 JSON 직렬화된 형태(Serialized<T>)다.
+ * Date 필드는 ISO 문자열이므로 소비 측에서 필요할 때 new Date()로 변환한다.
  */
 export const withCache = async <T>(
   key: string,
   ttl: number,
   fetcher: () => Promise<T>,
-): Promise<T> => {
-  if (!redis || isCircuitOpen()) return fetcher();
+): Promise<Serialized<T>> => {
+  if (!redis || isCircuitOpen()) return serialize(await fetcher());
 
   try {
-    const cached = await redis.get<T>(key);
+    const cached = await redis.get<Serialized<T>>(key);
     if (cached !== null && cached !== undefined) {
-      logger.info("캐시 히트", { context: "cache", data: { key } });
+      logger.debug("캐시 히트", { context: "cache", data: { key } });
       return cached;
     }
   } catch (err) {
     // Redis 장애 시 DB로 폴백
     openCircuit("캐시 조회 실패, DB 폴백", { key, error: (err as Error).message });
-    return fetcher();
+    return serialize(await fetcher());
   }
 
-  const data = await fetcher();
+  const data = serialize(await fetcher());
 
   try {
     await redis.set(key, data, { ex: ttl });

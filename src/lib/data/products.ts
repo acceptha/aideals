@@ -2,6 +2,7 @@
 
 import { withCache, buildCacheKey, CACHE_TTL } from "@/lib/cache";
 import { prisma } from "@/lib/prisma";
+import type { PurchaseLink } from "@/types";
 
 /** 가격 데이터 스테일 판정 기준 (6시간) */
 const STALE_THRESHOLD_MS = 6 * 60 * 60 * 1000;
@@ -48,8 +49,9 @@ export const getProductById = (id: string) =>
 
 /** 구매처 목록 + 스테일 여부 */
 export interface ProductLinksResult {
-  links: Awaited<ReturnType<typeof prisma.purchaseLink.findMany>>;
+  links: PurchaseLink[];
   stale: boolean;
+  /** 가장 오래전에 확인된 링크의 확인 시각 (ISO). 링크가 없으면 null */
   oldestCheckedAt: string | null;
 }
 
@@ -72,20 +74,14 @@ export const getProductLinks = async (
     }),
   );
 
+  if (links.length === 0) return { links, stale: false, oldestCheckedAt: null };
+
   // lastCheckedAt 기반 스테일 감지
-  const now = Date.now();
-  let oldestCheckedAt: string | null = null;
-  let stale = false;
+  const oldestMs = Math.min(...links.map((link) => new Date(link.lastCheckedAt).getTime()));
 
-  for (const link of links) {
-    const checkedAt = new Date(link.lastCheckedAt).getTime();
-    if (!oldestCheckedAt || checkedAt < new Date(oldestCheckedAt).getTime()) {
-      oldestCheckedAt = new Date(link.lastCheckedAt).toISOString();
-    }
-    if (now - checkedAt > STALE_THRESHOLD_MS) {
-      stale = true;
-    }
-  }
-
-  return { links, stale, oldestCheckedAt };
+  return {
+    links,
+    stale: Date.now() - oldestMs > STALE_THRESHOLD_MS,
+    oldestCheckedAt: new Date(oldestMs).toISOString(),
+  };
 };

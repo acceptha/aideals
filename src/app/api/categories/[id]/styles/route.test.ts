@@ -3,14 +3,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
 const mockGetCategoryById = vi.fn();
-const mockGetStylesWithCount = vi.fn();
+const mockGetStylesPage = vi.fn();
 
 vi.mock("@/lib/data/categories", () => ({
   getCategoryById: (...args: unknown[]) => mockGetCategoryById(...args),
 }));
 
 vi.mock("@/lib/data/styles", () => ({
-  getStylesWithCount: (...args: unknown[]) => mockGetStylesWithCount(...args),
+  getStylesPage: (...args: unknown[]) => mockGetStylesPage(...args),
 }));
 
 vi.mock("@/lib/logger", () => ({
@@ -30,7 +30,7 @@ const mockStyles = [
     colors: ["black"],
     gender: "female",
     season: "spring",
-    createdAt: new Date("2026-01-01"),
+    createdAt: "2026-01-01T00:00:00.000Z",
   },
 ];
 
@@ -41,13 +41,16 @@ describe("GET /api/categories/:id/styles", () => {
 
   it("카테고리의 스타일 목록을 페이지네이션과 함께 반환한다", async () => {
     mockGetCategoryById.mockResolvedValue({ id: "seed-cat-outer", name: "아우터" });
-    mockGetStylesWithCount.mockResolvedValue([mockStyles, 1]);
+    mockGetStylesPage.mockResolvedValue({ styles: mockStyles, total: 1 });
 
     const req = new NextRequest("http://localhost:3000/api/categories/seed-cat-outer/styles");
     const res = await GET(req, createCtx("seed-cat-outer"));
     const body = await res.json();
 
     expect(res.status).toBe(200);
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
+      expect.objectContaining({ categoryId: "seed-cat-outer", page: 1, limit: 20 }),
+    );
     expect(body.data).toHaveLength(1);
     expect(body.pagination).toEqual({
       page: 1,
@@ -70,24 +73,24 @@ describe("GET /api/categories/:id/styles", () => {
 
   it("gender 필터를 적용할 수 있다", async () => {
     mockGetCategoryById.mockResolvedValue({ id: "seed-cat-outer", name: "아우터" });
-    mockGetStylesWithCount.mockResolvedValue([[], 0]);
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
 
     const req = new NextRequest("http://localhost:3000/api/categories/seed-cat-outer/styles?gender=male");
     await GET(req, createCtx("seed-cat-outer"));
 
-    expect(mockGetStylesWithCount).toHaveBeenCalledWith(
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
       expect.objectContaining({ gender: "male" }),
     );
   });
 
   it("color 필터를 적용할 수 있다", async () => {
     mockGetCategoryById.mockResolvedValue({ id: "seed-cat-outer", name: "아우터" });
-    mockGetStylesWithCount.mockResolvedValue([[], 0]);
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
 
     const req = new NextRequest("http://localhost:3000/api/categories/seed-cat-outer/styles?color=black,white");
     await GET(req, createCtx("seed-cat-outer"));
 
-    expect(mockGetStylesWithCount).toHaveBeenCalledWith(
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
       expect.objectContaining({ color: "black,white" }),
     );
   });

@@ -5,13 +5,10 @@ import { notFound } from "next/navigation";
 import { CloudinaryImage } from "@/components/CloudinaryImage";
 import { PurchaseLinkList } from "@/components/PurchaseLinkList";
 import { getProductById, getProductLinks } from "@/lib/data/products";
+import { formatPrice } from "@/utils/format";
 
 interface ProductDetailPageProps {
   params: Promise<{ id: string }>;
-}
-
-function formatPrice(price: number): string {
-  return price.toLocaleString("ko-KR") + "원";
 }
 
 export default async function ProductDetailPage({ params }: ProductDetailPageProps) {

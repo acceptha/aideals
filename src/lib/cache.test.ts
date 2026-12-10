@@ -13,7 +13,7 @@ vi.mock("./redis", () => ({
 // ── logger mock ──
 const mockWarn = vi.fn();
 vi.mock("./logger", () => ({
-  logger: { info: vi.fn(), error: vi.fn(), warn: (...args: unknown[]) => mockWarn(...args) },
+  logger: { info: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: (...args: unknown[]) => mockWarn(...args) },
 }));
 
 import { buildCacheKey, resetCacheCircuit, withCache } from "./cache";
@@ -43,6 +43,17 @@ describe("withCache", () => {
 
     await expect(withCache("k", 60, fetcher)).resolves.toEqual({ v: 2 });
     expect(mockSet).toHaveBeenCalledWith("k", { v: 2 }, { ex: 60 });
+  });
+
+  it("캐시 미스여도 Date를 ISO 문자열로 직렬화해 히트와 같은 형태로 반환한다", async () => {
+    mockGet.mockResolvedValue(null);
+    const createdAt = new Date("2026-01-02T03:04:05.000Z");
+    const fetcher = vi.fn().mockResolvedValue({ createdAt, items: [{ at: createdAt }] });
+
+    await expect(withCache("k", 60, fetcher)).resolves.toEqual({
+      createdAt: "2026-01-02T03:04:05.000Z",
+      items: [{ at: "2026-01-02T03:04:05.000Z" }],
+    });
   });
 
   it("Redis 조회 실패 시 DB로 폴백하고 이후 30초간 Redis를 건너뛴다", async () => {

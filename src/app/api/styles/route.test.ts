@@ -2,10 +2,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
-const mockGetStylesWithCount = vi.fn();
+const mockGetStylesPage = vi.fn();
 
 vi.mock("@/lib/data/styles", () => ({
-  getStylesWithCount: (...args: unknown[]) => mockGetStylesWithCount(...args),
+  getStylesPage: (...args: unknown[]) => mockGetStylesPage(...args),
 }));
 
 vi.mock("@/lib/logger", () => ({
@@ -25,7 +25,7 @@ const createStyles = (count: number) =>
     colors: ["black"],
     gender: "female",
     season: "spring",
-    createdAt: new Date(`2026-01-${String(i + 1).padStart(2, "0")}`),
+    createdAt: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00.000Z`,
   }));
 
 describe("GET /api/styles", () => {
@@ -35,7 +35,7 @@ describe("GET /api/styles", () => {
 
   it("필터 없이 요청하면 스타일 목록을 페이지네이션과 함께 반환한다", async () => {
     const styles = createStyles(3);
-    mockGetStylesWithCount.mockResolvedValue([styles, 3]);
+    mockGetStylesPage.mockResolvedValue({ styles, total: 3 });
 
     const req = new NextRequest("http://localhost:3000/api/styles");
     const res = await GET(req, mockCtx);
@@ -47,55 +47,73 @@ describe("GET /api/styles", () => {
   });
 
   it("categoryId로 필터할 수 있다", async () => {
-    mockGetStylesWithCount.mockResolvedValue([[], 0]);
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
 
     const req = new NextRequest("http://localhost:3000/api/styles?categoryId=seed-cat-top");
     await GET(req, mockCtx);
 
-    expect(mockGetStylesWithCount).toHaveBeenCalledWith(
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
       expect.objectContaining({ categoryId: "seed-cat-top" }),
     );
   });
 
-  it("gender=male로 필터하면 getStylesWithCount에 gender가 전달된다", async () => {
-    mockGetStylesWithCount.mockResolvedValue([[], 0]);
+  it("gender=male로 필터하면 data 계층에 gender가 전달된다", async () => {
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
 
     const req = new NextRequest("http://localhost:3000/api/styles?gender=male");
     await GET(req, mockCtx);
 
-    expect(mockGetStylesWithCount).toHaveBeenCalledWith(
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
       expect.objectContaining({ gender: "male" }),
     );
   });
 
-  it("sort=celebName_asc면 celebName 오름차순으로 정렬한다", async () => {
-    const styles = [
-      { ...createStyles(1)[0], celebName: "홍길동" },
-      { ...createStyles(1)[0], id: "style-2", celebName: "가나다" },
-    ];
-    mockGetStylesWithCount.mockResolvedValue([styles, 2]);
+  it("sort 미지정이면 data 계층의 기본 정렬(계절 우선)에 맡긴다", async () => {
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
 
-    const req = new NextRequest("http://localhost:3000/api/styles?sort=celebName_asc");
-    const res = await GET(req, mockCtx);
-    const body = await res.json();
+    await GET(new NextRequest("http://localhost:3000/api/styles"), mockCtx);
 
-    expect(body.data[0].celebName).toBe("가나다");
+    expect(mockGetStylesPage.mock.calls[0][0].sort).toBeUndefined();
   });
 
-  it("page와 limit 파라미터로 페이지네이션을 적용할 수 있다", async () => {
-    const styles = createStyles(25);
-    mockGetStylesWithCount.mockResolvedValue([styles, 25]);
+  it("sort=celebName_asc를 data 계층에 전달한다", async () => {
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
+
+    const req = new NextRequest("http://localhost:3000/api/styles?sort=celebName_asc");
+    await GET(req, mockCtx);
+
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
+      expect.objectContaining({ sort: "celebName_asc" }),
+    );
+  });
+
+  it("page와 limit을 data 계층에 전달하고 페이지네이션 정보를 반환한다", async () => {
+    // DB가 이미 한 페이지만 잘라서 돌려준다
+    mockGetStylesPage.mockResolvedValue({ styles: createStyles(5), total: 25 });
 
     const req = new NextRequest("http://localhost:3000/api/styles?page=2&limit=5");
     const res = await GET(req, mockCtx);
     const body = await res.json();
 
+    expect(mockGetStylesPage).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 2, limit: 5 }),
+    );
+    expect(body.data).toHaveLength(5);
     expect(body.pagination).toEqual({
       page: 2,
       limit: 5,
       total: 25,
       totalPages: 5,
     });
+  });
+
+  it("잘못된 sort 값이면 400을 반환한다", async () => {
+    const req = new NextRequest("http://localhost:3000/api/styles?sort=price");
+    const res = await GET(req, mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("INVALID_SORT_VALUE");
   });
 
   it("잘못된 gender 값이면 400을 반환한다", async () => {

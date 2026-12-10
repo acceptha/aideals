@@ -3,9 +3,10 @@ import { FilterBar } from "@/components/FilterBar.client";
 import { Pagination } from "@/components/Pagination.client";
 import { StyleCard } from "@/components/StyleCard";
 import { getCategoryById } from "@/lib/data/categories";
-import { getStylesWithCount } from "@/lib/data/styles";
+import { getStylesPage } from "@/lib/data/styles";
+import { isGender } from "@/lib/domain";
 
-const DEFAULT_LIMIT = 12;
+const PAGE_SIZE = 12;
 
 interface StylesPageProps {
   searchParams: Promise<{
@@ -16,25 +17,11 @@ interface StylesPageProps {
   }>;
 }
 
-// TODO: api/styles/route.ts와 중복. 순수 유틸 함수가 여러 개 생기면 src/utils/로 추출
-const SEASON_BY_MONTH: Record<number, string[]> = {
-  1: ["winter"],
-  2: ["winter"],
-  3: ["spring", "winter"],
-  4: ["spring"],
-  5: ["spring"],
-  6: ["summer", "spring"],
-  7: ["summer"],
-  8: ["summer"],
-  9: ["fall", "summer"],
-  10: ["fall"],
-  11: ["fall"],
-  12: ["winter", "fall"],
-};
-
 export default async function StylesPage({ searchParams }: StylesPageProps) {
   const params = await searchParams;
-  const { categoryId, gender, color } = params;
+  const { categoryId, color } = params;
+  // 허용값이 아닌 gender는 무시한다 (URL 직접 수정 대비)
+  const gender = params.gender && isGender(params.gender) ? params.gender : undefined;
   const page = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
 
   // 카테고리명 조회
@@ -44,26 +31,17 @@ export default async function StylesPage({ searchParams }: StylesPageProps) {
     if (category) title = category.name;
   }
 
-  const [allStyles, total] = await getStylesWithCount({ categoryId, gender, color });
-
-  // 시즌 자동 정렬
-  const month = new Date().getMonth() + 1;
-  const prioritySeasons = SEASON_BY_MONTH[month] ?? [];
-
-  const sorted = [...allStyles].sort((a, b) => {
-    const aIdx = prioritySeasons.indexOf(a.season);
-    const bIdx = prioritySeasons.indexOf(b.season);
-    const aWeight = aIdx === -1 ? 99 : aIdx;
-    const bWeight = bIdx === -1 ? 99 : bIdx;
-    if (aWeight !== bWeight) return aWeight - bWeight;
-    // new Date() 래핑: Redis 캐시 역직렬화 시 Date가 string으로 변환되므로 방어 처리
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  const { styles, total } = await getStylesPage({
+    categoryId,
+    gender,
+    color,
+    page,
+    limit: PAGE_SIZE,
   });
 
-  // 페이지네이션 적용
-  const totalPages = Math.max(1, Math.ceil(total / DEFAULT_LIMIT));
+  // 범위를 벗어난 page로 들어와도 페이지네이션이 마지막 페이지를 가리키도록 보정
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
-  const styles = sorted.slice((safePage - 1) * DEFAULT_LIMIT, safePage * DEFAULT_LIMIT);
 
   return (
     <div className="flex flex-col gap-6">
