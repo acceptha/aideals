@@ -29,11 +29,26 @@
 | GET | `/api/products/:id` | 상품 상세 정보 | - |
 | GET | `/api/products/:id/links` | 구매 가능 플랫폼 목록 | `sort` (price) |
 
+- `/api/products/:id/links`: 가장 오래된 `lastCheckedAt`이 6시간을 넘으면 응답에 `warning`(`PRICE_DATA_STALE`)이 붙는다. 크롤링은 하루 1회이고 크롤링되지 않는 플랫폼도 있어 현재는 대부분의 응답에 이 경고가 붙으므로(기준과 주기의 불일치는 정책 결정 사항), 서버는 이를 warn이 아니라 조회 info 로그의 `stale` 필드로만 기록한다
+
 ## 검색
 
 | 메서드 | 경로 | 설명 | 쿼리 파라미터 |
 |--------|------|------|---------------|
 | GET | `/api/search` | 통합 검색 | `q` (검색어, 필수), `type` (celeb, brand, product) |
+
+## 상태 확인
+
+| 메서드 | 경로 | 인증 | 설명 |
+|--------|------|------|------|
+| GET | `/api/health` | 없음 (`Authorization: Bearer <CRON_SECRET>`이면 `migration` 추가) | DB·캐시 상태. 캐시되지 않는다 (`Cache-Control: no-store`) |
+
+- 응답: `{ status, db, cache, timestamp }`. `db`는 `ok`/`down`, `cache`는 `ok`/`disabled`(Redis 미설정)/`circuit_open`(Redis 장애 감지로 30초간 건너뛰는 중), `timestamp`는 ISO 문자열
+- `status`와 HTTP 상태: DB 정상이면 200이고 `status`는 `ok`(캐시가 `ok` 또는 `disabled`) 또는 `degraded`(캐시가 `circuit_open`). DB에 연결할 수 없거나 `SELECT 1`이 3초 안에 끝나지 않으면 **503**과 `status: "down"`, `db: "down"`
+- **에러 포맷 예외**: 503일 때도 본문은 표준 에러 포맷(`{ status, code, message }`)이 아니라 위와 같은 형태다. 상태 코드와 무관하게 같은 필드를 읽을 수 있게 하기 위함이며, 이 응답의 `status`는 숫자가 아니라 문자열이다
+- 공개 응답에는 에러 메시지·호스트·버전 같은 내부 정보를 넣지 않는다 (원인은 서버 로그 `context: "health"`)
+- 유효한 `CRON_SECRET`을 보내면 `migration`(마지막으로 적용이 끝난 Prisma 마이그레이션 이름, `_prisma_migrations` 기준)이 추가된다. 배포 후 `prisma/migrations`의 최신 폴더명과 비교한다. 조회에 실패하거나 DB가 내려가 있으면 `null`이며, 이 조회의 실패가 200을 에러로 바꾸지 않는다
+- `cache`는 Redis를 호출하지 않고 해당 함수 인스턴스의 서킷 상태만 읽는다. 인스턴스마다 값이 다를 수 있다
 
 ## 관리자 / 운영
 
@@ -42,7 +57,7 @@
 | POST | `/api/admin/upload` | `Authorization: Bearer <CRON_SECRET>` 또는 관리자 세션 | 이미지 파일을 Cloudinary에 업로드 (multipart: `file`, `folder`, `tags`). JPEG·PNG·WebP·AVIF만 허용. 최대 10MB, 초과 시 413(`UPLOAD_FILE_TOO_LARGE`) |
 | GET | `/api/admin/images/search` | 관리자 세션 | Unsplash 이미지 검색 (`q` 필수, `page` 최대 10000, `perPage` 최대 30). 키 미설정 시 503 |
 | POST | `/api/admin/images/import` | 관리자 세션 | 외부 이미지 URL을 Cloudinary로 복사하고 출처 메타데이터 반환 (JSON: `imageUrl`, `sourceUrl`, `photographer`, `sourceName`, `licenseType?`, `folder?`, `downloadTracker?`). JPEG·PNG·WebP·AVIF만 허용 |
-| GET | `/api/cron/crawl` | `Authorization: Bearer <CRON_SECRET>` | 가격 크롤링 (Vercel Cron 매일 00:00 UTC). 한 번에 20건·40초까지만 처리하고 나머지는 다음 실행으로 넘긴다. 상세는 `docs/crawler.md` |
+| GET | `/api/cron/crawl` | `Authorization: Bearer <CRON_SECRET>` | 가격 크롤링 (Vercel Cron 매일 00:00 UTC). 한 번에 20건·40초까지만 처리하고 나머지는 다음 실행으로 넘긴다. 응답: `{ status, total, success, failed, skipped, skippedByReason, haltedPlatforms, stoppedByTimeBudget, duration }`. `status`가 `ok`·`partial`·`empty`이면 200, 시도한 요청이 모두 실패한 `failed`이면 502(`SCRAPER_RUN_FAILED`, `details`에 같은 요약). Vercel Cron은 2xx가 아니어도 재시도하지 않는다. 상세는 `docs/crawler.md` > 실행 결과 |
 | GET/POST | `/api/auth/[...nextauth]` | - | NextAuth.js (카카오/구글). 환경변수가 설정된 프로바이더만 활성 |
 
 - 관리자 세션 API는 비로그인 시 401(`AUTH_REQUIRED`), 일반 사용자는 403(`AUTH_FORBIDDEN`)

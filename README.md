@@ -83,13 +83,41 @@ npm run dev
 ## 배포
 
 - **Vercel** 프로젝트 `aideals` — GitHub `main`에 push하면 자동 배포된다. 함수 리전은 DB와 같은 `hnd1`(도쿄) (`vercel.json`)
-- **DB**: Supabase `aideals` (ap-northeast-1). 무료 플랜은 장기 미사용 시 정지되므로, 운영에서 500이 나면 먼저 프로젝트 상태를 확인한다
+- **CI**: `main` push와 PR마다 lint · typecheck · test · build를 실행한다. Vercel은 CI 결과와 무관하게 `main`을 배포하므로, PR에서 CI가 통과한 뒤 병합한다
+- **DB**: Supabase `aideals` (ap-northeast-1). 무료 플랜은 장기 미사용 시 정지되므로, 운영에서 500이 나면 먼저 `/api/health`로 원인을 구분한다 (아래 "상태 확인")
 - **환경변수**: Vercel 프로젝트 설정에서 관리한다. `NEXTAUTH_SECRET`·`CRON_SECRET`은 로컬 값과 별도로 생성한 값을 쓴다
 - **스키마 반영**: Vercel 빌드는 마이그레이션을 실행하지 않는다. 운영 DB URL을 지정해 직접 적용한다
 
 ```bash
 DATABASE_URL="<Supabase pooler 6543>" DIRECT_URL="<Supabase 5432>" npx prisma migrate deploy
 ```
+
+### 배포 후 확인
+
+1. 스키마를 바꿨다면 위 `prisma migrate deploy`를 운영 DB에 적용한다
+2. `/api/health`가 200이고 `db: "ok"`인지 확인한다
+3. `CRON_SECRET`을 붙여 호출해 `migration` 값이 `prisma/migrations`의 최신 폴더명과 같은지 확인한다. 다르면 마이그레이션이 운영 DB에 적용되지 않은 것이다
+
+### 상태 확인 (`/api/health`)
+
+```bash
+curl -i https://aideals-ten.vercel.app/api/health
+# 200 {"status":"ok","db":"ok","cache":"ok","timestamp":"..."}
+
+# 운영자용: 마지막으로 적용된 마이그레이션 이름까지 확인
+curl -H "Authorization: Bearer $CRON_SECRET" https://aideals-ten.vercel.app/api/health
+# 200 {"status":"ok","db":"ok","cache":"ok","timestamp":"...","migration":"<마이그레이션 폴더명>"}
+```
+
+| 응답 | 의미 | 조치 |
+|------|------|------|
+| 200 `status: "ok"` | DB 정상. `cache`는 `ok` 또는 `disabled`(Redis 환경변수 없음 — DB 직접 조회로 동작) | - |
+| 200 `status: "degraded"`, `cache: "circuit_open"` | DB 정상, 최근 30초 안에 Redis 호출이 실패해 캐시를 건너뛰는 중. 서비스는 동작하지만 느려질 수 있다 | 계속되면 Upstash 상태와 환경변수 확인 |
+| 503 `status: "down"`, `db: "down"` | DB에 연결할 수 없거나 3초 안에 응답이 없다 | Supabase 프로젝트 정지 여부와 `DATABASE_URL` 확인. 원인은 Vercel 함수 로그(`context: "health"`)에 남는다 |
+| 응답 없음 / Vercel 오류 페이지 | 앱 자체가 뜨지 않았다 | Vercel 배포 로그 확인 |
+
+- 캐시 상태는 요청을 처리한 함수 인스턴스의 메모리 값이라 인스턴스마다 다를 수 있다. Redis를 직접 호출해 확인하지는 않는다
+- 공개 응답에는 에러 메시지·호스트 같은 내부 정보가 없다. `migration`은 `CRON_SECRET`이 맞을 때만 포함된다
 
 - **보안**: public 테이블은 모두 RLS가 켜져 있다 (정책 없음 → Supabase REST API 직접 접근 차단). 앱은 Prisma로 테이블 소유자 계정을 사용하므로 영향이 없다. 새 테이블을 추가하는 마이그레이션에는 `ENABLE ROW LEVEL SECURITY`를 함께 넣는다
 
@@ -117,7 +145,7 @@ npx prisma studio                         # DB GUI
 npx prisma db seed                        # 시드 데이터
 npm run set-admin -- <email|userId>       # 관리자 권한 부여 (--list, --revoke)
 
-# 검증 (CI가 push·PR마다 같은 명령을 실행한다)
+# 검증 (CI가 push·PR마다 같은 명령을 실행하고, 마지막에 npm run build까지 확인한다)
 npm run lint                              # ESLint
 npm run typecheck                         # 타입 체크
 npm test                                  # 전체 테스트 (vitest run)
@@ -150,7 +178,7 @@ aideals/
 │   ├── utils/                     # 순수 함수 (가격 포맷, 계절 우선순위)
 │   └── types/                     # 공유 타입 정의
 ├── docs/                          # API · 스키마 · 컴포넌트 · 크롤러 상세
-├── .github/workflows/ci.yml       # CI (lint · typecheck · test)
+├── .github/workflows/ci.yml       # CI (lint · typecheck · test · build)
 ├── .githooks/                     # 커밋 훅 (commit-msg, pre-commit)
 ├── .env.example                   # 환경 변수 템플릿
 ├── CLAUDE.md                      # Claude Code 가이드
@@ -222,4 +250,4 @@ aideals/
 - [x] 소셜 로그인 (카카오, 구글)
 - [ ] 북마크/찜
 - [ ] 가격 변동 알림
-- [x] GitHub Actions CI (lint · typecheck · test)
+- [x] GitHub Actions CI (lint · typecheck · test · build)

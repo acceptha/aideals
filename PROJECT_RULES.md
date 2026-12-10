@@ -87,7 +87,7 @@ Claude Code의 PostToolUse hook(`.claude/hooks/lint-check.mjs`)이 파일 편집
 
 ### CI 연동
 
-`.github/workflows/ci.yml`이 `main` push와 PR마다 `npm run lint` → `npm run typecheck` → `npm test`를 실행한다. 로컬에서도 같은 명령으로 확인한다.
+`.github/workflows/ci.yml`이 `main` push와 PR마다 `npm run lint` → `npm run typecheck` → `npm test` → `npm run build`를 실행한다. 로컬에서도 같은 명령으로 확인한다.
 
 ### 외부 사이트 파서의 fixture
 
@@ -580,6 +580,7 @@ export const ERROR_CODES = {
   // ── Scraper ──
   SCRAPER_TARGET_UNREACHABLE: "SCRAPER_TARGET_UNREACHABLE",
   SCRAPER_PARSE_FAILED: "SCRAPER_PARSE_FAILED",
+  SCRAPER_RUN_FAILED: "SCRAPER_RUN_FAILED",
   PRICE_DATA_STALE: "PRICE_DATA_STALE",
 
   // ── Upload ──
@@ -632,6 +633,7 @@ export type ErrorCode = typeof ERROR_CODES[keyof typeof ERROR_CODES];
 |------|------|------|---------------|
 | `SCRAPER_TARGET_UNREACHABLE` | 502 | 크롤링 대상 사이트 접근 불가 | `{ "target": "musinsa.com", "timeout": 5000 }` |
 | `SCRAPER_PARSE_FAILED` | 502 | HTML 파싱 실패 | `{ "target": "musinsa.com", "selector": ".product-price" }` |
+| `SCRAPER_RUN_FAILED` | 502 | 크롤링 실행 전체 실패 — 시도한 요청이 한 건도 성공하지 못함 (`/api/cron/crawl`) | `{ "status": "failed", "total": 20, "success": 0, "failed": 3, "skipped": 17, "skippedByReason": { "platformHalted": 17, "…": 0 }, "haltedPlatforms": ["wconcept"], "stoppedByTimeBudget": false, "duration": 5200 }` |
 | `PRICE_DATA_STALE` | 200 | 가격을 마지막으로 확인한 지 6시간이 지남 (경고) | `{ "cachedAt": "2025-03-15T09:00:00Z" }` |
 
 ##### 업로드 (Upload)
@@ -672,6 +674,7 @@ export const ERROR_STATUS_MAP: Record<ErrorCode, number> = {
   PRODUCT_NOT_FOUND: 404,
   SCRAPER_TARGET_UNREACHABLE: 502,
   SCRAPER_PARSE_FAILED: 502,
+  SCRAPER_RUN_FAILED: 502,
   PRICE_DATA_STALE: 200,
   UPLOAD_NO_FILE: 400,
   UPLOAD_INVALID_TYPE: 400,
@@ -921,7 +924,15 @@ npx ts-node prisma/seed.ts
 
 ### 배경
 
-현재 에러 핸들러(`withErrorHandler`)에서 `console.error`만 사용한다. 프로덕션에서는 구조화된 로그가 없으면 문제 원인 추적이 어렵고, 특히 Phase 3의 크롤러는 외부 의존성이 많아 실패 추적이 필수적이다.
+프로덕션에서는 구조화된 로그가 없으면 문제 원인 추적이 어렵고, 특히 크롤러는 외부 의존성이 많아 실패 추적이 필수적이다. 그래서 서버 코드는 `console.*`을 직접 쓰지 않고 구조화 로거(`src/lib/logger.ts`)를 사용한다. 현재 로그가 남는 지점은 다음과 같다.
+
+| 지점 | 파일 | 남기는 정보 |
+|------|------|-------------|
+| API Route 에러 | `src/lib/api/withErrorHandler.ts` | `method`, `path`(쿼리스트링 제외), `status`, `code`, 5xx는 `stack` |
+| 관리자 Server Action | `src/lib/admin/actionUtils.ts` (`runAdminAction`) | 수행자 `userId`, `prismaCode`, `stack`. 권한 거부는 `warn` |
+| 렌더링·라우트의 잡히지 않은 에러 | `src/instrumentation.ts` (`onRequestError`) | `method`, `path`, `routePath`, `routeType`, `digest`, `stack` |
+
+`error.tsx` / `global-error.tsx` 화면에 표시되는 "오류 코드"는 `onRequestError` 로그의 `digest`와 같은 값이다. 사용자 제보를 받으면 이 값으로 로그를 검색한다.
 
 ### 로그 레벨
 
@@ -947,6 +958,8 @@ interface LogEntry {
   duration?: number;      // 소요 시간 (ms)
 }
 ```
+
+직렬화는 실패하지 않는다. `data` 안의 `BigInt`는 문자열로, `Error`는 `{ name, message, stack }`으로 변환한다. 순환 참조처럼 직렬화할 수 없는 `data`는 버리고, 나머지 필드와 함께 `dataError`(직렬화 실패 사유)를 출력한다.
 
 ### 사용 예시
 
@@ -976,8 +989,8 @@ logger.error("DB 연결 실패", {
 1. **API Route 핸들러**: 모든 요청 처리 완료 시 `info` 로그를 남긴다 (경로, 상태 코드, 소요 시간).
 2. **에러 핸들러**: 4xx 에러는 `warn`, 5xx 에러는 `error`로 기록한다.
 3. **크롤러**: 작업 시작/종료 시 `info`, 실패 시 `error`, 폴백 사용 시 `warn`으로 기록한다.
-4. **민감 정보 제외**: 로그에 API 키, 시크릿, 사용자 개인정보를 절대 포함하지 않는다.
-5. **`debug` 레벨은 프로덕션에서 비활성화한다.** 환경 변수 `LOG_LEVEL`로 제어한다.
+4. **민감 정보 제외**: 로그에 API 키, 시크릿, 사용자 개인정보를 절대 포함하지 않는다. 쿠키·Authorization 헤더·요청 본문·쿼리스트링도 남기지 않는다 (경로는 pathname만, 사용자는 id만).
+5. **`debug` 레벨은 프로덕션에서 비활성화한다.** `NODE_ENV=production`이면 출력하지 않는다. 레벨을 조절하는 별도 환경 변수는 없다.
 
 ### 크롤러 알림 정책 (Phase 3)
 

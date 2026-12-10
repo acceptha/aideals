@@ -38,7 +38,7 @@ aideals는 패션 비교 플랫폼이다. 사용자가 의류 카테고리를 �
 | PWA | next-pwa | - |
 | 크롤링 | Cheerio (정적 HTML 파싱) | - |
 | 배포 | Vercel | - |
-| CI/CD | GitHub Actions (`.github/workflows/ci.yml`: lint · typecheck · test) | - |
+| CI/CD | GitHub Actions (`.github/workflows/ci.yml`: lint · typecheck · test · build) | - |
 
 ---
 
@@ -388,7 +388,7 @@ src/
 
 ## 검증 명령
 
-코드를 수정한 뒤에는 아래 세 가지를 통과시킨다. CI(`.github/workflows/ci.yml`)도 push·PR마다 같은 명령을 실행한다.
+코드를 수정한 뒤에는 아래 세 가지를 통과시킨다. CI(`.github/workflows/ci.yml`)도 push·PR마다 같은 명령을 실행하고, 마지막에 `npm run build`로 빌드까지 확인한다.
 
 ```bash
 npm run lint        # ESLint
