@@ -144,4 +144,40 @@ describe("GET /api/styles", () => {
     expect(res.status).toBe(400);
     expect(body.code).toBe("INVALID_PAGINATION");
   });
+
+  it("limit이 소수면 DB까지 가지 않고 400을 반환한다", async () => {
+    const req = new NextRequest(
+      "http://localhost:3000/api/styles?sort=createdAt_desc&limit=1.5",
+    );
+    const res = await GET(req, mockCtx);
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.code).toBe("INVALID_PAGINATION");
+    expect(body.details).toEqual(expect.objectContaining({ field: "limit" }));
+    expect(mockGetStylesPage).not.toHaveBeenCalled();
+  });
+
+  it("page가 소수이거나 상한을 넘으면 400을 반환한다", async () => {
+    for (const page of ["1.3", "Infinity", "1e30", "10001"]) {
+      const res = await GET(
+        new NextRequest(`http://localhost:3000/api/styles?page=${page}`),
+        mockCtx,
+      );
+      const body = await res.json();
+
+      expect(res.status).toBe(400);
+      expect(body.code).toBe("INVALID_PAGINATION");
+    }
+    expect(mockGetStylesPage).not.toHaveBeenCalled();
+  });
+
+  it("page가 빈 값이면 기본값 1로 조회한다", async () => {
+    mockGetStylesPage.mockResolvedValue({ styles: [], total: 0 });
+
+    const res = await GET(new NextRequest("http://localhost:3000/api/styles?page="), mockCtx);
+
+    expect(res.status).toBe(200);
+    expect(mockGetStylesPage).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }));
+  });
 });

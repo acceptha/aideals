@@ -309,12 +309,12 @@ export const parseQueryParams = <T>(req: NextRequest, rules: ParamRules): T => {
 
 // 사용: parseQueryParams<GetStylesParams>(req, {
 //   gender: { type: "string", enum: ["male", "female"] },
-//   page:   { type: "number", default: 1, min: 1 },
-//   limit:  { type: "number", default: 20, min: 1, max: 100 },
+//   page:   { type: "number", default: 1, min: 1, max: MAX_PAGE, integer: true },
+//   limit:  { type: "number", default: 20, min: 1, max: 100, integer: true },
 // });
 ```
 
-ParamRule 인터페이스: `{ type, required?, default?, enum?, min?, max? }`
+ParamRule 인터페이스: `{ type, required?, default?, enum?, min?, max?, integer?, maxLength? }` — `page`·`limit`처럼 DB `skip`/`take`로 가는 number에는 `integer: true`를 붙이고, `page`에는 `max: MAX_PAGE`를 준다
 
 #### 6.2 Request Body 검증 (POST/PUT/PATCH)
 

@@ -3,7 +3,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler, type RouteContext } from "@/lib/api/withErrorHandler";
-import { parseQueryParams } from "@/lib/api/parseQueryParams";
+import { MAX_PAGE, parseQueryParams } from "@/lib/api/parseQueryParams";
 import { NotFoundError } from "@/lib/api/errors";
 import { getCategoryById } from "@/lib/data/categories";
 import { getStylesPage } from "@/lib/data/styles";
@@ -24,8 +24,8 @@ export const GET = withErrorHandler(async (req: NextRequest, ctx: RouteContext) 
     params = parseQueryParams<GetCategoryStylesParams>(req, {
       gender: { type: "string", enum: [...GENDERS] },
       color: { type: "string" },
-      page: { type: "number", default: 1, min: 1 },
-      limit: { type: "number", default: 20, min: 1, max: 100 },
+      page: { type: "number", default: 1, min: 1, max: MAX_PAGE, integer: true },
+      limit: { type: "number", default: 20, min: 1, max: 100, integer: true },
     });
   } catch (err) {
     // 없는 카테고리는 쿼리 검증 오류보다 404가 우선한다 (순차 조회하던 때와 같은 응답)

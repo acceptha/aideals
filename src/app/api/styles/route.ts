@@ -4,7 +4,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
-import { parseQueryParams } from "@/lib/api/parseQueryParams";
+import { MAX_PAGE, parseQueryParams } from "@/lib/api/parseQueryParams";
 import { getStylesPage } from "@/lib/data/styles";
 import { GENDERS, STYLE_API_SORTS } from "@/lib/domain";
 import { logger } from "@/lib/logger";
@@ -18,8 +18,8 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
     categoryId: { type: "string" },
     gender: { type: "string", enum: [...GENDERS] },
     color: { type: "string" },
-    page: { type: "number", default: 1, min: 1 },
-    limit: { type: "number", default: 20, min: 1, max: 100 },
+    page: { type: "number", default: 1, min: 1, max: MAX_PAGE, integer: true },
+    limit: { type: "number", default: 20, min: 1, max: 100, integer: true },
     sort: { type: "string", enum: [...STYLE_API_SORTS] },
   });
 
