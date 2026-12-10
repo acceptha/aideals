@@ -11,6 +11,10 @@ import type { ImageSearchResult } from "@/types/api";
 
 const UNSPLASH_API_BASE = "https://api.unsplash.com";
 
+// Unsplash가 응답하지 않을 때 서버리스 함수가 플랫폼 한도까지 붙잡히지 않도록 끊는다.
+// 본문 수신까지 포함한 전체 제한 시간이다.
+export const UNSPLASH_TIMEOUT_MS = 8000;
+
 interface UnsplashUser {
   name: string;
   username: string;
@@ -62,26 +66,49 @@ export const searchUnsplashPhotos = async (
   url.searchParams.set("page", String(input.page));
   url.searchParams.set("per_page", String(input.perPage));
 
-  const response = await fetch(url.toString(), {
-    headers: {
-      Authorization: `Client-ID ${accessKey}`,
-      "Accept-Version": "v1",
-    },
-  });
+  // 네트워크 오류·타임아웃(fetch reject, 본문 수신 중 중단)도 HTTP 오류와 같은
+  // UNSPLASH_API_FAILED로 통일한다.
+  let data: UnsplashSearchResponse;
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Client-ID ${accessKey}`,
+        "Accept-Version": "v1",
+      },
+      signal: AbortSignal.timeout(UNSPLASH_TIMEOUT_MS),
+    });
 
-  if (!response.ok) {
-    logger.error("Unsplash 검색 실패", {
+    if (!response.ok) {
+      logger.error("Unsplash 검색 실패", {
+        context: "unsplash",
+        data: { status: response.status, query: input.query },
+      });
+      throw AppError.fromCode(
+        "UNSPLASH_API_FAILED",
+        "Unsplash 검색 요청이 실패했습니다",
+        { status: response.status },
+      );
+    }
+
+    data = (await response.json()) as UnsplashSearchResponse;
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+
+    const timedOut = err instanceof Error && err.name === "TimeoutError";
+    logger.error(timedOut ? "Unsplash 검색 시간 초과" : "Unsplash 검색 요청 오류", {
       context: "unsplash",
-      data: { status: response.status, query: input.query },
+      data: {
+        query: input.query,
+        error: err instanceof Error ? err.message : String(err),
+      },
     });
     throw AppError.fromCode(
       "UNSPLASH_API_FAILED",
-      "Unsplash 검색 요청이 실패했습니다",
-      { status: response.status },
+      timedOut
+        ? "Unsplash 검색 요청이 시간 내에 응답하지 않았습니다"
+        : "Unsplash 검색 요청이 실패했습니다",
     );
   }
-
-  const data = (await response.json()) as UnsplashSearchResponse;
 
   return {
     photos: data.results.map(normalizePhoto),
@@ -135,6 +162,7 @@ export const triggerUnsplashDownload = async (
   try {
     await fetch(downloadLocation, {
       headers: { Authorization: `Client-ID ${accessKey}` },
+      signal: AbortSignal.timeout(UNSPLASH_TIMEOUT_MS),
     });
   } catch (err) {
     logger.warn("Unsplash 다운로드 트리거 실패", {

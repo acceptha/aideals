@@ -38,13 +38,17 @@
 
 | 메서드 | 경로 | 인증 | 설명 |
 |--------|------|------|------|
-| POST | `/api/admin/upload` | `Authorization: Bearer <CRON_SECRET>` 또는 관리자 세션 | 이미지 파일을 Cloudinary에 업로드 (multipart: `file`, `folder`, `tags`) |
+| POST | `/api/admin/upload` | `Authorization: Bearer <CRON_SECRET>` 또는 관리자 세션 | 이미지 파일을 Cloudinary에 업로드 (multipart: `file`, `folder`, `tags`). 최대 10MB, 초과 시 413(`UPLOAD_FILE_TOO_LARGE`) |
 | GET | `/api/admin/images/search` | 관리자 세션 | Unsplash 이미지 검색 (`q` 필수, `page`, `perPage` 최대 30). 키 미설정 시 503 |
 | POST | `/api/admin/images/import` | 관리자 세션 | 외부 이미지 URL을 Cloudinary로 복사하고 출처 메타데이터 반환 (JSON: `imageUrl`, `sourceUrl`, `photographer`, `sourceName`, `licenseType?`, `folder?`, `downloadTracker?`) |
-| GET | `/api/cron/crawl` | `Authorization: Bearer <CRON_SECRET>` | 가격 크롤링 (Vercel Cron 매일 00:00 UTC). 한 번에 60건·40초까지만 처리하고 나머지는 다음 실행으로 넘긴다. 상세는 `docs/crawler.md` |
+| GET | `/api/cron/crawl` | `Authorization: Bearer <CRON_SECRET>` | 가격 크롤링 (Vercel Cron 매일 00:00 UTC). 한 번에 20건·40초까지만 처리하고 나머지는 다음 실행으로 넘긴다. 상세는 `docs/crawler.md` |
 | GET/POST | `/api/auth/[...nextauth]` | - | NextAuth.js (카카오/구글). 환경변수가 설정된 프로바이더만 활성 |
 
 - 관리자 세션 API는 비로그인 시 401(`AUTH_REQUIRED`), 일반 사용자는 403(`AUTH_FORBIDDEN`)
+- `/api/admin/upload`: `Content-Length`가 10MB(+multipart 여유 64KB)를 넘으면 본문을 읽지 않고 413을 반환한다. 헤더가 없으면 본문을 읽은 뒤 파일 크기로 검사한다. **Vercel은 4.5MB를 넘는 요청 본문을 함수 실행 전에 413(`FUNCTION_PAYLOAD_TOO_LARGE`)으로 거부하므로, 운영 환경의 실질 한도는 약 4.5MB이고 그때의 응답은 이 API의 에러 포맷이 아니다.** 코드의 10MB 한도는 로컬/자체 호스팅에서만 도달한다
+- `/api/admin/upload`, `/api/admin/images/import`: Cloudinary 호출은 20초 동안 응답이 없으면 끊고 502(`UPLOAD_FAILED`)를 반환한다
+- `/api/admin/images/search`: Unsplash 호출은 8초 제한이며, 시간 초과·네트워크 오류·Unsplash의 오류 응답 모두 502(`UNSPLASH_API_FAILED`)다
+- `/api/admin/images/import`의 `downloadTracker`(Unsplash 다운로드 통계 보고)는 응답을 보낸 뒤 `after()`로 실행한다. 실패해도 응답에 영향이 없고 로그만 남는다
 - 관리자 CRUD는 API가 아닌 Server Actions(`src/app/admin/actions.ts`)로 처리한다
 - 목록 API의 정렬·페이지네이션은 DB에서 처리한다. 응답의 날짜 필드(`createdAt`, `lastCheckedAt`)는 ISO 문자열이다
 

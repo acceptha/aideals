@@ -6,7 +6,7 @@
 // Body: ImageImportRequest
 // 응답: { data: ImageImportResult }
 
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
 import { AppError, ValidationError } from "@/lib/api/errors";
 import { requireAdmin } from "@/lib/api/requireAdmin";
@@ -17,6 +17,10 @@ import { logger } from "@/lib/logger";
 import type { ImageImportRequest } from "@/types/api";
 
 const DEFAULT_FOLDER: ImageFolder = "styles";
+
+// Cloudinary SDK의 `timeout` 옵션(ms). SDK는 이 값을 HTTP 요청의 소켓 무응답 제한으로
+// 쓰며(기본 60초), 초과하면 요청을 끊고 `TimeoutError`(http_code 499)로 reject한다.
+const CLOUDINARY_TIMEOUT_MS = 20_000;
 
 export const POST = withErrorHandler(async (req: NextRequest) => {
   await requireAdmin();
@@ -85,6 +89,7 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
       resource_type: "image",
       overwrite: false,
       unique_filename: true,
+      timeout: CLOUDINARY_TIMEOUT_MS,
       tags: ["imported", sourceName.toLowerCase()],
       context: {
         photographer,
@@ -107,9 +112,20 @@ export const POST = withErrorHandler(async (req: NextRequest) => {
     );
   }
 
-  // Unsplash 가이드라인: 사용 시 download_location에 통계 트리거. 실패해도 본 작업 막지 않음.
-  if (body.downloadTracker) {
-    await triggerUnsplashDownload(body.downloadTracker);
+  // Unsplash 가이드라인: 사용 시 download_location에 통계 트리거.
+  // 통계 보고일 뿐이므로 응답을 보낸 뒤(after) 실행한다 — 응답을 늦추거나 실패시키지 않는다.
+  const { downloadTracker } = body;
+  if (downloadTracker) {
+    after(async () => {
+      try {
+        await triggerUnsplashDownload(downloadTracker);
+      } catch (err) {
+        logger.warn("Unsplash 다운로드 트리거 실패", {
+          context: "images/import",
+          data: { error: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    });
   }
 
   logger.info("외부 이미지 import 완료", {

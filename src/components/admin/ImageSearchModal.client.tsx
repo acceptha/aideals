@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ImageImportResult, ImageSearchResult } from "@/types/api";
 
 interface Props {
@@ -13,6 +13,9 @@ interface Props {
   onImported: (result: ImageImportResult) => void;
 }
 
+const isAbortError = (err: unknown): boolean =>
+  err instanceof DOMException && err.name === "AbortError";
+
 export const ImageSearchModal = ({ open, folder, onClose, onImported }: Props) => {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ImageSearchResult[]>([]);
@@ -20,11 +23,38 @@ export const ImageSearchModal = ({ open, folder, onClose, onImported }: Props) =
   const [importingId, setImportingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // 진행 중인 요청. 닫기·언마운트·새 검색 시 중단해서, 늦게 도착한 응답이
+  // 다음에 연 모달의 상태를 채우지 못하게 한다.
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const importAbortRef = useRef<AbortController | null>(null);
+
+  const abortInFlight = () => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    importAbortRef.current?.abort();
+    importAbortRef.current = null;
+  };
+
+  // open이 바뀌거나(닫힘) 언마운트될 때 진행 중인 요청을 중단한다
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+      importAbortRef.current?.abort();
+      importAbortRef.current = null;
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
+
+    // 이전 검색이 아직 진행 중이면 중단한다 (늦은 응답이 새 결과를 덮어쓰지 않게)
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
 
     setSearching(true);
     setError(null);
@@ -37,21 +67,32 @@ export const ImageSearchModal = ({ open, folder, onClose, onImported }: Props) =
         page: "1",
         perPage: "20",
       });
-      const res = await fetch(`/api/admin/images/search?${params}`);
+      const res = await fetch(`/api/admin/images/search?${params}`, {
+        signal: controller.signal,
+      });
       const json = await res.json();
+      if (controller.signal.aborted) return;
       if (!res.ok) {
         setError(json.message ?? "검색에 실패했습니다");
         return;
       }
       setResults(json.data as ImageSearchResult[]);
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
       setError("검색 중 오류가 발생했습니다");
     } finally {
-      setSearching(false);
+      // 중단된 요청은 상태를 건드리지 않는다 (중단한 쪽이 상태를 정리한다)
+      if (!controller.signal.aborted && searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+        setSearching(false);
+      }
     }
   };
 
   const handleSelect = async (photo: ImageSearchResult) => {
+    const controller = new AbortController();
+    importAbortRef.current = controller;
+
     setImportingId(photo.id);
     setError(null);
 
@@ -68,25 +109,33 @@ export const ImageSearchModal = ({ open, folder, onClose, onImported }: Props) =
           downloadTracker: photo.downloadTracker,
           folder,
         }),
+        signal: controller.signal,
       });
       const json = await res.json();
+      if (controller.signal.aborted) return;
       if (!res.ok) {
         setError(json.message ?? "이미지 가져오기에 실패했습니다");
         return;
       }
       onImported(json.data as ImageImportResult);
       handleClose();
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
       setError("이미지 가져오기 중 오류가 발생했습니다");
     } finally {
-      setImportingId(null);
+      if (!controller.signal.aborted && importAbortRef.current === controller) {
+        importAbortRef.current = null;
+        setImportingId(null);
+      }
     }
   };
 
   const handleClose = () => {
+    abortInFlight();
     setQuery("");
     setResults([]);
     setError(null);
+    setSearching(false);
     setImportingId(null);
     onClose();
   };
