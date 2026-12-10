@@ -7,7 +7,8 @@ import { AppError } from "./errors";
 
 export const requireAdmin = async (): Promise<Session> => {
   const session = await auth();
-  if (!session) {
+  // user가 없는 세션 객체도 비로그인으로 본다 (role 접근에서 TypeError → 500이 되지 않게)
+  if (!session?.user) {
     throw AppError.fromCode("AUTH_REQUIRED", "로그인이 필요합니다");
   }
   if (session.user.role !== "admin") {

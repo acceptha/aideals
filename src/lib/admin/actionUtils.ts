@@ -43,12 +43,13 @@ export const runAdminAction = async (
   name: string,
   fn: () => Promise<void>,
 ): Promise<ActionResult> => {
-  const session = await auth();
-  if (!session || session.user.role !== "admin") {
-    return { success: false, error: "권한이 없습니다" };
-  }
-
   try {
+    // 세션 조회도 try 안에서 한다 (DB 장애로 auth()가 던지면 로그를 남기고 일반 메시지로 응답)
+    const session = await auth();
+    if (session?.user?.role !== "admin") {
+      return { success: false, error: "권한이 없습니다" };
+    }
+
     await fn();
     return { success: true };
   } catch (err) {
