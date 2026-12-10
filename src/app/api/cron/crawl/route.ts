@@ -4,13 +4,22 @@
 // Vercel Cron은 vercel.json의 crons 설정에 따라 이 엔드포인트를 주기적으로 호출한다.
 // Authorization 헤더의 Bearer 토큰으로 CRON_SECRET을 검증하여 외부 호출을 차단한다.
 // 한 번에 전체를 돌지 않고, 오래전에 시도한 링크부터 배치로 처리한다 (함수 실행 시간 제한 대응).
+//
+// 응답 본문의 status로 실행 결과를 구분한다 (docs/crawler.md > 실행 결과):
+//   ok · partial · empty → 200,  failed(시도한 요청이 모두 실패) → 502 SCRAPER_RUN_FAILED
+// Vercel Cron은 응답 상태만 기록하고 재시도하지 않는다. 알림 채널이 없으므로 전체 실패는 고정 메시지의 error 로그로 남긴다.
 
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandler } from "@/lib/api/withErrorHandler";
 import { AppError } from "@/lib/api/errors";
 import { hasValidCronSecret } from "@/lib/api/cronAuth";
 import { logger } from "@/lib/logger";
-import { crawlAll, PLATFORM_DELAY_MS } from "@/lib/scraper/crawl";
+import {
+  crawlAll,
+  CRAWL_RUN_FAILED_LOG,
+  CRAWL_RUN_PARTIAL_LOG,
+  PLATFORM_DELAY_MS,
+} from "@/lib/scraper/crawl";
 
 export const maxDuration = 60; // Vercel 함수 실행 시간 제한(초)
 
@@ -44,24 +53,53 @@ export const GET = withErrorHandler(async (req: NextRequest) => {
 
   logger.info("Cron 크롤링 시작", { context: "cron:crawl" });
 
-  const summary = await crawlAll({ limit: BATCH_LIMIT, timeBudgetMs: TIME_BUDGET_MS });
+  let summary: Awaited<ReturnType<typeof crawlAll>>;
+  try {
+    summary = await crawlAll({ limit: BATCH_LIMIT, timeBudgetMs: TIME_BUDGET_MS });
+  } catch (err) {
+    // 실행이 예외로 중단된 경우(DB 장애 등)도 같은 고정 메시지로 찾을 수 있게 남긴 뒤, 500 응답은 withErrorHandler에 맡긴다
+    logger.error(CRAWL_RUN_FAILED_LOG, {
+      context: "cron:crawl",
+      data: { reason: "exception", error: err instanceof Error ? err.message : String(err) },
+    });
+    throw err;
+  }
 
-  logger.info("Cron 크롤링 완료", {
-    context: "cron:crawl",
-    duration: summary.duration,
-    data: {
-      total: summary.total,
-      success: summary.success,
-      failed: summary.failed,
-      skipped: summary.skipped,
-    },
-  });
-
-  return NextResponse.json({
+  // 링크별 결과(results)는 URL이 섞인 메시지를 담고 있고 양도 많아 응답·로그에 싣지 않는다
+  const report = {
+    status: summary.status,
     total: summary.total,
     success: summary.success,
     failed: summary.failed,
     skipped: summary.skipped,
+    skippedByReason: summary.skippedByReason,
+    haltedPlatforms: summary.haltedPlatforms,
+    stoppedByTimeBudget: summary.stoppedByTimeBudget,
     duration: summary.duration,
-  });
+  };
+
+  if (summary.status === "failed") {
+    logger.error(CRAWL_RUN_FAILED_LOG, {
+      context: "cron:crawl",
+      duration: summary.duration,
+      data: { reason: "all_requests_failed", ...report },
+    });
+    throw AppError.fromCode("SCRAPER_RUN_FAILED", "시도한 크롤링 요청이 모두 실패했습니다", report);
+  }
+
+  if (summary.status === "partial") {
+    logger.warn(CRAWL_RUN_PARTIAL_LOG, {
+      context: "cron:crawl",
+      duration: summary.duration,
+      data: report,
+    });
+  } else {
+    logger.info("Cron 크롤링 완료", {
+      context: "cron:crawl",
+      duration: summary.duration,
+      data: report,
+    });
+  }
+
+  return NextResponse.json(report);
 });

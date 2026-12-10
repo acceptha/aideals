@@ -32,6 +32,7 @@
 4. **이번 실행에서 실제로 처리한 링크에만** `lastAttemptedAt = now` 기록 (요청이 모두 끝난 뒤 `updateMany` 1회) — 아래 "시도 시각 기록" 참고
 5. 링크를 하나라도 **성공적으로 크롤링한 상품 전부**의 `representativePrice`를 재고 있는 링크의 최저가로 재계산 (재고 있는 링크가 없으면 0 → 목록에서 제외). 가격·재고가 그대로인 상품도 포함한다 — 이전 실행에서 링크만 갱신되고 대표가격 동기화가 실패(또는 함수가 중단)한 상품이 다음 실행에서 복구되게 하기 위함이다
 6. 캐시 무효화 — **링크의 가격·재고가 바뀌었거나 동기화로 대표가격이 실제로 바뀐 상품만** 대상이다. 상품마다 `product:<id>*`, 스타일마다 `style:<styleId>:products*`, 그리고 실행당 한 번 `search:*` (`refreshProductsPricing`, `src/lib/data/cacheInvalidation.ts`). 바뀐 상품이 없으면 아무것도 무효화하지 않는다 (`lastCheckedAt`만 바뀐 구매처 목록 캐시는 TTL 3분으로 만료된다)
+7. 실행 요약 반환 — 건수, 건너뛴 사유별 건수, 중단된 플랫폼, 실행 상태 (아래 "실행 결과")
 
 ### 시도 시각 기록 (`lastAttemptedAt`)
 
@@ -51,10 +52,17 @@
 
 ### 요청하지 않고 건너뛰는 경우 (skipped)
 
-- 검색 결과 페이지 URL (`isSearchPageUrl`) — 첫 상품 가격으로 덮어쓸 위험
-- 요청할 수 없는 URL — `https`가 아니거나, 호스트가 그 플랫폼의 `allowedHosts`에 없거나(IP 리터럴·다른 서브도메인 포함), 포트·인증 정보가 붙었거나, 해석할 수 없는 URL. 연속 실패 횟수에 넣지 않는다
-- 같은 플랫폼에서 3회 연속 실패한 뒤 남은 링크 — 차단/장애로 보고 그 플랫폼만 중단. 다음 실행에서 다시 시도
-- 시간 예산(`timeBudgetMs`)을 넘긴 뒤 남은 링크 — 다음 실행에서 먼저 처리
+건너뛴 링크는 사유(`skipReason`)와 함께 기록되고, 요약의 `skippedByReason`에 사유별로 집계된다.
+
+| 사유 (`skippedByReason`의 키) | 경우 |
+|------|------|
+| `searchUrl` | 검색 결과 페이지 URL (`isSearchPageUrl`) — 첫 상품 가격으로 덮어쓸 위험 |
+| `urlNotAllowed` | 요청할 수 없는 URL — `https`가 아니거나, 호스트가 그 플랫폼의 `allowedHosts`에 없거나(IP 리터럴·다른 서브도메인 포함), 포트·인증 정보가 붙었거나, 해석할 수 없는 URL. 연속 실패 횟수에 넣지 않는다 |
+| `unsupportedPlatform` | 레지스트리에 파서가 없는 플랫폼. `crawlAll`은 지원 플랫폼의 링크만 조회하므로 보통 0이다 (`crawlLink`를 단독 호출할 때 나온다) |
+| `platformHalted` | 같은 플랫폼에서 3회 연속 실패한 뒤 남은 링크 — 차단/장애로 보고 그 플랫폼만 중단. 다음 실행에서 다시 시도 |
+| `timeBudget` | 시간 예산(`timeBudgetMs`)을 넘긴 뒤 남은 링크 — 다음 실행에서 먼저 처리 |
+
+한 링크에 시간 예산 초과와 플랫폼 중단이 함께 해당하면 `timeBudget`으로 센다 (플랫폼 중단 여부는 `haltedPlatforms`로 따로 알 수 있다).
 
 ### 실패로 집계하는 경우 (failed)
 
@@ -79,12 +87,56 @@
 
 ---
 
+## 실행 결과 (요약·상태·로그)
+
+`crawlAll`은 `CrawlSummary`를 반환한다. Cron 응답 본문과 `npm run crawl` 출력은 이 요약에서 링크별 결과(`results`)를 뺀 값이다.
+
+| 필드 | 의미 |
+|------|------|
+| `total` | 이번 배치에 포함된 링크 수 (= `success + failed + skipped`) |
+| `success` / `failed` | 요청한 링크 중 성공 / 실패 건수 |
+| `skipped` | 요청하지 않고 건너뛴 건수. 항상 `skippedByReason`의 합과 같다 |
+| `skippedByReason` | `{ searchUrl, unsupportedPlatform, urlNotAllowed, platformHalted, timeBudget }` — 위 "요청하지 않고 건너뛰는 경우" |
+| `haltedPlatforms` | 3회 연속 실패에 도달해 이번 실행에서 중단된 플랫폼 (`ScraperPlatform` 키, 예: `["wconcept"]`). 마지막 링크에서 도달해 건너뛴 링크가 없어도 포함한다 |
+| `stoppedByTimeBudget` | 시간 예산 때문에 요청하지 못한 링크가 있으면 `true` (`skippedByReason.timeBudget > 0`) |
+| `status` | 아래 표 |
+| `duration` | 소요 시간(ms) |
+
+### 실행 상태 (`status`)
+
+시도한 요청(`success + failed`)을 기준으로 정한다. 건너뛴 링크는 상태에 영향을 주지 않는다.
+
+| `status` | 조건 | Cron 응답 | 로그 | `npm run crawl` 종료 코드 |
+|----------|------|-----------|------|---------------------------|
+| `ok` | 성공 1건 이상, 실패 0건, 중단된 플랫폼 없음 | 200 | info `Cron 크롤링 완료` | 0 |
+| `partial` | 성공과 실패가 섞임 (플랫폼이 중단됐지만 다른 요청은 성공한 경우 포함) | 200 | **warn** `[CRAWL_RUN_PARTIAL] 크롤링 실행 일부 실패` | 0 |
+| `failed` | 요청을 시도했지만 한 건도 성공하지 못함 | **502** `SCRAPER_RUN_FAILED` (`details`에 요약) | **error** `[CRAWL_RUN_FAILED] 크롤링 실행 전체 실패` | 1 |
+| `empty` | 시도한 요청이 없음 (대상 없음, 또는 전부 요청 없이 건너뜀) | 200 | info `Cron 크롤링 완료` | 0 |
+
+- `crawlAll`이 예외로 끝난 경우(DB 장애 등)는 요약이 없다. Cron은 500 `INTERNAL_SERVER_ERROR`로 응답하고, 같은 고정 메시지 `[CRAWL_RUN_FAILED] 크롤링 실행 전체 실패`를 `data.reason: "exception"`으로 남긴다 (요청이 모두 실패한 경우는 `data.reason: "all_requests_failed"`).
+- 등록 플랫폼이 1곳(W컨셉)인 현재는 그 플랫폼이 차단되면 첫 3건이 연속 실패하고 나머지는 `platformHalted`로 건너뛰므로 `failed`가 된다.
+- `empty`가 계속되면 크롤링 가능한 링크가 없다는 뜻이다. `skippedByReason.searchUrl`·`urlNotAllowed`를 보고 링크 URL을 상품 상세 URL로 고친다 (시드 데이터는 전부 검색 URL이라 `empty`가 정상이다).
+- `stoppedByTimeBudget`이 매 실행 `true`이면 배치가 시간 예산보다 크다는 뜻이다. 누락은 없지만(다음 실행에서 먼저 처리) 한 바퀴 도는 데 걸리는 날이 늘어난다.
+
+### 알림 — 아직 연결된 채널이 없다
+
+**전체 실패를 사람에게 알려 주는 채널(Slack·이메일·Log Drain 등)은 아직 연결되어 있지 않다.** PROJECT_RULES.md 8장의 "로그 + 알림" 중 현재 구현된 것은 로그뿐이다. 채널을 정하기 전까지는 아래를 직접 확인해야 한다.
+
+- Vercel 로그에서 고정 문자열 `[CRAWL_RUN_FAILED]`(error) · `[CRAWL_RUN_PARTIAL]`(warn)로 검색한다. 로그의 `data`에 위 요약이 그대로 들어 있다. 문구는 `src/lib/scraper/crawl.ts`의 `CRAWL_RUN_FAILED_LOG` · `CRAWL_RUN_PARTIAL_LOG` 상수이며 테스트로 고정되어 있다.
+- 플랫폼 단위 신호는 `<플랫폼명> N회 연속 크롤링 실패 — 차단 또는 플랫폼 장애 가능성`(error, context `scraper:crawl`) 로그다.
+- Vercel 대시보드의 Cron Jobs 화면에서 실행별 응답 상태를 볼 수 있다. 전체 실패는 502(예외는 500)로 기록된다.
+- **Vercel Cron은 응답 상태를 기록할 뿐, 2xx가 아니어도 재시도하지 않고 알림도 보내지 않는다.** 다음 실행은 다음 스케줄(`vercel.json`: 매일 00:00 UTC)이다. 실패한 링크는 기존 가격을 유지하고, 6시간이 지나면 구매처 API가 `PRICE_DATA_STALE` 경고를 붙인다.
+
+알림 채널을 붙일 때는 `/api/cron/crawl`의 `status === "failed"` 분기(와 예외 분기)에서 보내면 된다.
+
+---
+
 ## 실행 방법
 
 | 방법 | 범위 | 비고 |
 |------|------|------|
 | Vercel Cron → `GET /api/cron/crawl` | 20건 / 40초 예산 | 함수 실행 제한(60초) 안에 마무리까지 끝내기 위함. 배치 크기는 `40초 ÷ (요청 간격 1.5초 + 응답 추정 0.5초)`로 계산한다 (`route.ts`의 `BATCH_LIMIT`). 남은 링크는 다음 실행에서 이어서 처리 |
-| `npm run crawl` | 전체, 시간 제한 없음 | 로컬/운영 DB 어느 쪽이든 `.env`가 가리키는 DB를 갱신한다 |
+| `npm run crawl` | 전체, 시간 제한 없음 | 로컬/운영 DB 어느 쪽이든 `.env`가 가리키는 DB를 갱신한다. 건너뛴 사유별 건수·중단된 플랫폼·실행 상태를 출력하고, 상태가 `failed`이면 종료 코드 1 (Cron의 502와 같은 기준) |
 
 ---
 

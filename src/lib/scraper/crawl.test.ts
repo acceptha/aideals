@@ -62,7 +62,14 @@ vi.mock("./registry", () => ({
 }));
 
 import { logger } from "@/lib/logger";
-import { crawlLink, crawlAll, fetchHtml } from "./crawl";
+import {
+  crawlLink,
+  crawlAll,
+  fetchHtml,
+  CRAWL_RUN_FAILED_LOG,
+  CRAWL_RUN_PARTIAL_LOG,
+  type CrawlSummary,
+} from "./crawl";
 
 // ── 테스트용 응답 본문 ──
 const DETAIL_HTML = "45000|in";
@@ -128,6 +135,20 @@ const runTimed = async (fetchFn: (url: string) => Promise<string>, options: obje
 };
 
 const productUrl = (n: number | string) => `https://shop-a.test/products/${n}`;
+
+const SEARCH_URL = "https://shop-a.test/search/goods?keyword=a";
+
+/** 건너뛴 사유별 건수의 합 */
+const sumOfSkipReasons = (summary: CrawlSummary): number =>
+  Object.values(summary.skippedByReason).reduce((sum, count) => sum + count, 0);
+
+/** 요약의 수치가 서로 맞는지 확인한다: skipped = 사유별 합, total = 성공 + 실패 + 스킵 = 결과 수 */
+const expectConsistentSummary = (summary: CrawlSummary): void => {
+  expect(summary.skipped).toBe(sumOfSkipReasons(summary));
+  expect(summary.success + summary.failed + summary.skipped).toBe(summary.total);
+  expect(summary.results).toHaveLength(summary.total);
+  expect(summary.stoppedByTimeBudget).toBe(summary.skippedByReason.timeBudget > 0);
+};
 
 beforeEach(() => {
   // clearAllMocks는 구현을 지우지 않으므로 이전 테스트의 구현이 남지 않게 reset한다
@@ -757,6 +778,225 @@ describe("crawlAll", () => {
     expect(summary.success).toBe(2);
     expect(mockInvalidateCache).not.toHaveBeenCalledWith("product:prod-1*");
     expect(mockInvalidateCache).toHaveBeenCalledWith("product:prod-2*");
+  });
+});
+
+// ─── crawlAll 실행 요약 (건너뛴 사유·중단된 플랫폼·실행 상태) ───
+
+describe("crawlAll 실행 요약", () => {
+  it("전체 실패를 알리는 고정 로그 메시지는 문서(docs/crawler.md)에 적힌 문구와 같다", () => {
+    expect(CRAWL_RUN_FAILED_LOG).toBe("[CRAWL_RUN_FAILED] 크롤링 실행 전체 실패");
+    expect(CRAWL_RUN_PARTIAL_LOG).toBe("[CRAWL_RUN_PARTIAL] 크롤링 실행 일부 실패");
+  });
+
+  it("모두 성공하면 status는 ok이고 건너뛴 사유는 전부 0이다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "link-1", productUrl: productUrl(1) }),
+      makeLink({ id: "link-2", productUrl: productUrl(2) }),
+    ]);
+
+    const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(summary.status).toBe("ok");
+    expect(summary.skippedByReason).toEqual({
+      searchUrl: 0,
+      unsupportedPlatform: 0,
+      urlNotAllowed: 0,
+      platformHalted: 0,
+      timeBudget: 0,
+    });
+    expect(summary.haltedPlatforms).toEqual([]);
+    expect(summary.stoppedByTimeBudget).toBe(false);
+    expectConsistentSummary(summary);
+  });
+
+  it("검색 URL과 요청할 수 없는 URL을 사유별로 따로 센다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "search-1", productUrl: SEARCH_URL }),
+      makeLink({ id: "search-2", productUrl: "https://shop-a.test/store/search?keyword=b" }),
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/products/1" }),
+      makeLink({ id: "bad-2", productUrl: "http://shop-a.test/products/2" }),
+      makeLink({ id: "bad-3", productUrl: "https://10.0.0.5/admin" }),
+      makeLink({ id: "link-1", productUrl: productUrl(1) }),
+    ]);
+
+    const summary = await run(vi.fn().mockResolvedValue(DETAIL_HTML));
+
+    expect(summary).toMatchObject({ total: 6, success: 1, failed: 0, skipped: 5, status: "ok" });
+    expect(summary.skippedByReason).toMatchObject({ searchUrl: 2, urlNotAllowed: 3, platformHalted: 0, timeBudget: 0 });
+    expectConsistentSummary(summary);
+  });
+
+  it("건너뛴 링크의 결과에는 에러 코드 없이 사유가 남는다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "search-1", productUrl: SEARCH_URL }),
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/products/1" }),
+    ]);
+
+    const summary = await run(vi.fn());
+
+    expect(summary.results.map((r) => [r.linkId, r.skipReason, r.errorCode])).toEqual([
+      ["search-1", "searchUrl", undefined],
+      ["bad-1", "urlNotAllowed", undefined],
+    ]);
+  });
+
+  it("지원하지 않는 플랫폼의 링크는 unsupportedPlatform 사유로 건너뛴다", async () => {
+    const result = await crawlLink(makeLink({ platformName: "알리익스프레스" }), vi.fn());
+
+    expect(result.skipReason).toBe("unsupportedPlatform");
+    expect(result.errorCode).toBeUndefined();
+  });
+
+  it("플랫폼이 3회 연속 실패하면 남은 링크를 platformHalted로 세고, 그 플랫폼을 haltedPlatforms에 담으며 status는 failed다", async () => {
+    mockFindMany.mockResolvedValue(
+      [1, 2, 3, 4, 5].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    );
+
+    const summary = await run(vi.fn().mockRejectedValue(new Error("HTTP 403")));
+
+    expect(summary).toMatchObject({ total: 5, success: 0, failed: 3, skipped: 2, status: "failed" });
+    expect(summary.skippedByReason).toMatchObject({ platformHalted: 2, timeBudget: 0 });
+    expect(summary.haltedPlatforms).toEqual(["siteA"]);
+    expect(summary.stoppedByTimeBudget).toBe(false);
+    expectConsistentSummary(summary);
+  });
+
+  it("한 플랫폼만 중단되고 다른 플랫폼이 성공하면 status는 partial이다", async () => {
+    mockFindMany.mockResolvedValue([
+      ...[1, 2, 3, 4].map((n) => makeLink({ id: `a-${n}`, productUrl: productUrl(n) })),
+      makeLink({ id: "b-1", productId: "prod-9", platformName: "가게B", productUrl: "https://shop-b.test/products/9" }),
+    ]);
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url.includes("shop-b") ? Promise.resolve(DETAIL_HTML) : Promise.reject(new Error("HTTP 403")),
+    );
+
+    const summary = await run(fetchFn);
+
+    expect(summary).toMatchObject({ success: 1, failed: 3, skipped: 1, status: "partial" });
+    expect(summary.haltedPlatforms).toEqual(["siteA"]);
+    expect(summary.skippedByReason.platformHalted).toBe(1);
+    expectConsistentSummary(summary);
+  });
+
+  it("마지막 링크에서 연속 실패 임계치에 도달해 건너뛴 링크가 없어도 중단된 플랫폼으로 보고한다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "b-1", platformName: "가게B", productUrl: "https://shop-b.test/products/9" }),
+      ...[1, 2, 3].map((n) => makeLink({ id: `a-${n}`, productUrl: productUrl(n) })),
+    ]);
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url.includes("shop-b") ? Promise.resolve(DETAIL_HTML) : Promise.reject(new Error("HTTP 403")),
+    );
+
+    const summary = await run(fetchFn);
+
+    expect(summary).toMatchObject({ success: 1, failed: 3, skipped: 0, status: "partial" });
+    expect(summary.haltedPlatforms).toEqual(["siteA"]);
+    expectConsistentSummary(summary);
+  });
+
+  it("연속되지 않은 실패는 플랫폼을 중단시키지 않고 status만 partial이 된다", async () => {
+    mockFindMany.mockResolvedValue(
+      [1, 2, 3].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    );
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url === productUrl(2) ? Promise.reject(new Error("HTTP 500")) : Promise.resolve(DETAIL_HTML),
+    );
+
+    const summary = await run(fetchFn);
+
+    expect(summary).toMatchObject({ success: 2, failed: 1, skipped: 0, status: "partial" });
+    expect(summary.haltedPlatforms).toEqual([]);
+    expectConsistentSummary(summary);
+  });
+
+  it("시간 예산을 넘겨 못 돈 링크는 timeBudget으로 세고 stoppedByTimeBudget을 켠다", async () => {
+    vi.useFakeTimers();
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "search-1", productUrl: SEARCH_URL }),
+      ...[1, 2, 3, 4].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    ]);
+
+    const summary = await runTimed(slowFetch());
+
+    expect(summary).toMatchObject({ total: 5, success: 2, failed: 0, skipped: 3, status: "ok" });
+    expect(summary.skippedByReason).toMatchObject({ searchUrl: 1, timeBudget: 2, platformHalted: 0 });
+    expect(summary.stoppedByTimeBudget).toBe(true);
+    expect(summary.haltedPlatforms).toEqual([]);
+    expectConsistentSummary(summary);
+  });
+
+  it("시간 예산 안에 시도한 요청이 모두 실패하면 못 돈 링크가 있어도 status는 failed다", async () => {
+    vi.useFakeTimers();
+    mockFindMany.mockResolvedValue(
+      [1, 2, 3, 4].map((n) => makeLink({ id: `link-${n}`, productUrl: productUrl(n) })),
+    );
+
+    const summary = await runTimed(slowFetch([productUrl(1), productUrl(2)]));
+
+    expect(summary).toMatchObject({ success: 0, failed: 2, skipped: 2, status: "failed" });
+    expect(summary.skippedByReason.timeBudget).toBe(2);
+    expect(summary.stoppedByTimeBudget).toBe(true);
+    // 2회 실패는 임계치(3) 미만이라 플랫폼 중단은 아니다
+    expect(summary.haltedPlatforms).toEqual([]);
+    expectConsistentSummary(summary);
+  });
+
+  it("대상 링크가 없으면 status는 empty다", async () => {
+    mockFindMany.mockResolvedValue([]);
+
+    const summary = await run(vi.fn());
+
+    expect(summary).toMatchObject({ total: 0, status: "empty", haltedPlatforms: [], stoppedByTimeBudget: false });
+    expectConsistentSummary(summary);
+  });
+
+  it("전부 요청 없이 건너뛰어 시도한 요청이 없으면 status는 empty다", async () => {
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "search-1", productUrl: SEARCH_URL }),
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/products/1" }),
+    ]);
+    const fetchFn = vi.fn();
+
+    const summary = await run(fetchFn);
+
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ total: 2, success: 0, failed: 0, skipped: 2, status: "empty" });
+    expectConsistentSummary(summary);
+  });
+
+  it("사유가 섞여 있어도 skipped는 사유별 건수의 합과 같다", async () => {
+    vi.useFakeTimers();
+    mockFindMany.mockResolvedValue([
+      makeLink({ id: "search-1", productUrl: SEARCH_URL }),
+      makeLink({ id: "bad-1", productUrl: "https://evil.test/products/1" }),
+      // siteA: 3회 연속 실패로 중단 → 남은 2건은 platformHalted
+      ...[1, 2, 3, 4, 5].map((n) => makeLink({ id: `a-${n}`, productUrl: productUrl(n) })),
+      // siteB: 2건만 시간 안에 요청, 남은 2건은 timeBudget
+      ...[1, 2, 3, 4].map((n) =>
+        makeLink({ id: `b-${n}`, platformName: "가게B", productUrl: `https://shop-b.test/products/${n}` }),
+      ),
+    ]);
+    // siteA는 즉시 실패(시간 소모 없음), siteB는 FETCH_MS 뒤에 성공
+    const fetchFn = vi.fn().mockImplementation((url: string) =>
+      url.includes("shop-b")
+        ? new Promise<string>((resolve) => setTimeout(() => resolve(DETAIL_HTML), FETCH_MS))
+        : Promise.reject(new Error("HTTP 403")),
+    );
+
+    const summary = await runTimed(fetchFn, { platformDelayMs: 0, timeBudgetMs: FETCH_MS + 1 });
+
+    expect(summary).toMatchObject({ total: 11, success: 2, failed: 3, skipped: 6, status: "partial" });
+    expect(summary.skippedByReason).toEqual({
+      searchUrl: 1,
+      unsupportedPlatform: 0,
+      urlNotAllowed: 1,
+      platformHalted: 2,
+      timeBudget: 2,
+    });
+    expect(summary.haltedPlatforms).toEqual(["siteA"]);
+    expect(summary.stoppedByTimeBudget).toBe(true);
+    expectConsistentSummary(summary);
   });
 });
 

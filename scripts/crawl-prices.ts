@@ -11,7 +11,7 @@
  * 선택: UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN (캐시 무효화)
  */
 
-import { crawlAll } from "../src/lib/scraper/crawl";
+import { crawlAll, CRAWL_RUN_FAILED_LOG } from "../src/lib/scraper/crawl";
 
 const main = async () => {
   console.log("=== 가격 크롤러 시작 ===\n");
@@ -22,14 +22,21 @@ const main = async () => {
   console.log(`총 대상: ${summary.total}건`);
   console.log(`성공: ${summary.success}건`);
   console.log(`실패: ${summary.failed}건`);
-  console.log(`스킵: ${summary.skipped}건 (검색 URL · 플랫폼 연속 실패 · 시간 제한)`);
+  console.log(`스킵: ${summary.skipped}건`);
+  console.log(`  검색 페이지 URL: ${summary.skippedByReason.searchUrl}건`);
+  console.log(`  지원하지 않는 플랫폼: ${summary.skippedByReason.unsupportedPlatform}건`);
+  console.log(`  요청할 수 없는 URL: ${summary.skippedByReason.urlNotAllowed}건`);
+  console.log(`  플랫폼 연속 실패로 중단: ${summary.skippedByReason.platformHalted}건`);
+  console.log(`  시간 제한: ${summary.skippedByReason.timeBudget}건`);
+  console.log(`중단된 플랫폼: ${summary.haltedPlatforms.length > 0 ? summary.haltedPlatforms.join(", ") : "없음"}`);
+  console.log(`시간 제한으로 중단: ${summary.stoppedByTimeBudget ? "예" : "아니오"}`);
+  console.log(`실행 상태: ${summary.status}`);
   console.log(`소요 시간: ${summary.duration}ms`);
 
   // 가격 변경 내역 출력
   const changed = summary.results.filter(
     (r) => r.success && r.newPrice !== null && r.newPrice !== r.oldPrice,
   );
-  const attempted = summary.success + summary.failed;
 
   if (changed.length > 0) {
     console.log(`\n가격 변경: ${changed.length}건`);
@@ -58,8 +65,9 @@ const main = async () => {
   }
 
   console.log("\n=== 크롤러 종료 ===");
-  // 시도한 요청이 전부 실패했을 때만 비정상 종료로 본다
-  process.exit(attempted > 0 && summary.success === 0 ? 1 : 0);
+  // Cron 라우트와 같은 기준: 시도한 요청이 전부 실패(status "failed")했을 때만 비정상 종료로 본다
+  if (summary.status === "failed") console.error(CRAWL_RUN_FAILED_LOG);
+  process.exit(summary.status === "failed" ? 1 : 0);
 };
 
 main().catch((err) => {
